@@ -14,9 +14,10 @@ import json
 import wave
 import asyncio
 import logging
+import re
 import time
 from abc import ABC, abstractmethod
-from typing import Optional, List, Dict
+from typing import Optional, List, Dict, Tuple
 from fastapi import FastAPI, WebSocket, WebSocketDisconnect, UploadFile, File, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
@@ -118,6 +119,13 @@ def get_live_groq_models(client: Groq) -> List[str]:
 class CopilotContext:
     def __init__(self):
         self.resume_text: str = ""
+        self.resume_entities: Dict[str, List[str]] = {
+            "companies": [],
+            "roles": [],
+            "technologies": [],
+            "dates": [],
+            "education": [],
+        }
         self.job_description: str = ""
         self.target_role: str = ""
         self.additional_info: str = ""
@@ -138,6 +146,13 @@ class CopilotContext:
             with open(STATE_FILE, "r", encoding="utf-8") as f:
                 data = json.load(f)
             self.resume_text = data.get("resume_text", "") or ""
+            self.resume_entities = data.get("resume_entities", {
+                "companies": [],
+                "roles": [],
+                "technologies": [],
+                "dates": [],
+                "education": [],
+            })
             self.job_description = data.get("job_description", "") or ""
             self.target_role = data.get("target_role", "") or ""
             self.additional_info = data.get("additional_info", "") or ""
@@ -158,6 +173,7 @@ class CopilotContext:
         try:
             payload = {
                 "resume_text": self.resume_text,
+                "resume_entities": self.resume_entities,
                 "job_description": self.job_description,
                 "target_role": self.target_role,
                 "additional_info": self.additional_info,
@@ -177,6 +193,7 @@ context = CopilotContext()
 
 class ContextUpdate(BaseModel):
     resume_text: Optional[str] = None
+    resume_entities: Optional[Dict[str, List[str]]] = None
     job_description: Optional[str] = None
     target_role: Optional[str] = None
     additional_info: Optional[str] = None
@@ -195,6 +212,7 @@ async def get_status():
         "status": "online",
         "has_resume": bool(context.resume_text),
         "resume_length": len(context.resume_text),
+        "resume_entities": context.resume_entities,
         "has_job_description": bool(context.job_description),
         "has_groq_key": bool(context.groq_api_key),
         "has_deepgram_key": bool(context.deepgram_api_key),
@@ -243,6 +261,20 @@ async def upload_resume(file: UploadFile = File(...)):
             raise HTTPException(status_code=400, detail="Could not extract text from file. Try a text-based PDF or TXT file.")
 
         context.resume_text = extracted_text
+
+        # Extract structured entities from resume
+        groq_key = context.groq_api_key or clean_api_key(os.getenv("GROQ_API_KEY", ""))
+        if groq_key:
+            try:
+                entities = await extract_resume_entities_llm(extracted_text, groq_key)
+                context.resume_entities = entities
+                logger.info(f"Extracted resume entities: {entities}")
+            except Exception as e:
+                logger.warning(f"Entity extraction failed: {e}")
+                context.resume_entities = extract_resume_entities(extracted_text)
+        else:
+            context.resume_entities = extract_resume_entities(extracted_text)
+
         context.save_state()
         logger.info(f"Resume uploaded ({len(extracted_text)} chars).")
         return {
@@ -250,6 +282,7 @@ async def upload_resume(file: UploadFile = File(...)):
             "filename": file.filename,
             "characters_extracted": len(extracted_text),
             "preview": extracted_text[:400] + ("..." if len(extracted_text) > 400 else ""),
+            "entities": context.resume_entities,
         }
     except HTTPException:
         raise
@@ -257,10 +290,34 @@ async def upload_resume(file: UploadFile = File(...)):
         raise HTTPException(status_code=500, detail=str(e))
 
 
+@app.post("/api/test-groq-key")
+async def test_groq_key(data: ContextUpdate):
+    """Validate a Groq API key by making a minimal API call."""
+    api_key = data.groq_api_key or clean_api_key(os.getenv("GROQ_API_KEY", ""))
+    if not api_key:
+        return {"valid": False, "error": "No API key provided"}
+    
+    try:
+        client = Groq(api_key=api_key)
+        # Make a minimal call to validate the key
+        models = client.models.list()
+        return {"valid": True, "models_count": len(models.data)}
+    except Exception as e:
+        err_str = str(e)
+        if "401" in err_str or "authentication" in err_str.lower():
+            return {"valid": False, "error": "Invalid Groq API key — please check your key"}
+        elif "429" in err_str or "rate" in err_str.lower():
+            return {"valid": False, "error": "Groq API rate limit exceeded — try again later"}
+        else:
+            return {"valid": False, "error": f"Groq API error: {err_str[:100]}"}
+
+
 @app.post("/api/context")
 async def update_context(data: ContextUpdate):
     if data.resume_text is not None:
         context.resume_text = data.resume_text
+    if data.resume_entities is not None:
+        context.resume_entities = data.resume_entities
     if data.job_description is not None:
         context.job_description = data.job_description
     if data.target_role is not None:
@@ -315,6 +372,12 @@ EXAMPLE OF HUMAN SPOKEN STYLE (notice the natural tone, contractions, and concre
 --- MY RESUME ---
 {context.resume_text or "No resume uploaded yet — answer as an experienced software engineer speaking naturally."}
 
+--- RESUME EXTRACTED ENTITIES ---
+Companies: {", ".join(context.resume_entities.get("companies", [])) or "None detected"}
+Roles/Titles: {", ".join(context.resume_entities.get("roles", [])) or "None detected"}
+Technologies: {", ".join(context.resume_entities.get("technologies", [])) or "None detected"}
+Education: {", ".join(context.resume_entities.get("education", [])) or "None detected"}
+
 --- TARGET JOB DESCRIPTION ---
 {context.job_description or "General technical interview."}
 
@@ -322,7 +385,140 @@ EXAMPLE OF HUMAN SPOKEN STYLE (notice the natural tone, contractions, and concre
 {context.additional_info or "None."}
 """
 
+# ---------------------------------------------------------
+# Structured Resume Data Extraction
+# Extracts company names, roles, dates, and key details from resume text
+# ---------------------------------------------------------
+def extract_resume_entities(resume_text: str) -> Dict[str, List[str]]:
+    """Use regex patterns to extract key entities from resume text."""
+    entities: Dict[str, List[str]] = {
+        "companies": [],
+        "roles": [],
+        "technologies": [],
+        "dates": [],
+        "education": [],
+    }
 
+    if not resume_text:
+        return entities
+
+    text = resume_text
+
+    # Company name patterns - look for common patterns
+    company_patterns = [
+        r'(?:at|@|with|for)\s+([A-Z][A-Za-z0-9&.,\s-]{2,40})',
+        r'([A-Z][A-Za-z0-9&.,\s-]{2,40})\s*\n\s*(?:Software|Senior|Lead|Junior|Principal|Staff)\s+(?:Engineer|Developer|Architect|Manager|Designer)',
+    ]
+    seen_companies = set()
+    for pattern in company_patterns:
+        for m in re.finditer(pattern, text, re.IGNORECASE | re.MULTILINE):
+            company = m.group(1).strip()
+            # Filter out common false positives
+            if len(company) > 2 and company.lower() not in {
+                "the", "and", "or", "for", "with", "at", "from", "to", "in",
+                "software", "engineer", "developer", "manager", "senior", "junior",
+                "experience", "work", "project", "team", "company",
+            }:
+                if company not in seen_companies:
+                    seen_companies.add(company)
+                    entities["companies"].append(company)
+
+    # Role/title patterns
+    role_patterns = [
+        r'(Senior|Lead|Principal|Staff|Junior|Mid|Software|Full.?Stack|Frontend|Backend|Fullstack|DevOps|Machine Learning|Data)\s+(Engineer|Developer|Architect|Manager|Designer|Scientist|Analyst)',
+        r'(Software Engineer|Senior Software Engineer|Lead Engineer|Principal Engineer|Staff Engineer|Software Developer|Full Stack Developer|Backend Developer|Frontend Engineer|DevOps Engineer|Machine Learning Engineer|Data Scientist|Product Manager|Engineering Manager)',
+    ]
+    seen_roles = set()
+    for pattern in role_patterns:
+        for m in re.finditer(pattern, text, re.IGNORECASE):
+            role = m.group(0).strip()
+            if role not in seen_roles:
+                seen_roles.add(role)
+                entities["roles"].append(role)
+
+    # Technology stack patterns
+    tech_keywords = [
+        'Python', 'JavaScript', 'TypeScript', 'Java', 'C++', 'C#', 'Go', 'Rust', 'Ruby', 'PHP',
+        'React', 'Angular', 'Vue', 'Svelte', 'Node.js', 'Express', 'Django', 'Flask', 'FastAPI',
+        'PostgreSQL', 'MySQL', 'MongoDB', 'Redis', 'Elasticsearch', 'SQL',
+        'AWS', 'Azure', 'GCP', 'Docker', 'Kubernetes', 'Terraform', 'Git', 'CI/CD',
+        'Machine Learning', 'AI', 'LLM', 'TensorFlow', 'PyTorch', 'Pandas', 'NumPy',
+        'HTML', 'CSS', 'REST', 'GraphQL', 'gRPC', 'WebSocket',
+    ]
+    seen_tech = set()
+    for tech in tech_keywords:
+        if re.search(r'\b' + re.escape(tech) + r'\b', text, re.IGNORECASE):
+            if tech not in seen_tech:
+                seen_tech.add(tech)
+                entities["technologies"].append(tech)
+
+    # Date patterns (years)
+    date_matches = re.findall(r'\b(19|20)\d{2}\b', text)
+    seen_dates = set()
+    for d in date_matches:
+        if d not in seen_dates:
+            seen_dates.add(d)
+            entities["dates"].append(d)
+
+    # Education patterns
+    edu_patterns = [
+        r'(Bachelor|Master|PhD|B\.S\.|M\.S\.|B\.A\.|M\.A\.|MBA|B\.Tech|M\.Tech)\s+(?:of\s+)?(?:Science|Arts|Technology|Business Administration)?\s*(?:in\s+[A-Za-z\s]+)?',
+        r'(University|College|Institute)\s+of\s+[A-Za-z\s]+',
+    ]
+    seen_edu = set()
+    for pattern in edu_patterns:
+        for m in re.finditer(pattern, text, re.IGNORECASE):
+            edu = m.group(0).strip()
+            if len(edu) > 5 and edu not in seen_edu:
+                seen_edu.add(edu)
+                entities["education"].append(edu)
+
+    # Limit each category to top 10
+    for key in entities:
+        entities[key] = entities[key][:10]
+
+    return entities
+
+
+# ---------------------------------------------------------
+# LLM-based Resume Entity Extraction (fallback for complex parsing)
+# ---------------------------------------------------------
+async def extract_resume_entities_llm(resume_text: str, groq_api_key: str) -> Dict[str, List[str]]:
+    """Use Groq LLM to extract structured entities from resume text when regex is insufficient."""
+    if not resume_text or not groq_api_key:
+        return {"companies": [], "roles": [], "technologies": [], "dates": [], "education": []}
+
+    try:
+        client = Groq(api_key=groq_api_key)
+        prompt = f"""Extract the following information from this resume text. Return ONLY a JSON object with these exact keys: companies, roles, technologies, dates, education. Each value should be a JSON array of strings. If nothing found for a category, use an empty array.
+
+Resume text:
+{resume_text[:3000]}
+
+Return valid JSON only, no markdown, no explanation."""
+        
+        completion = client.chat.completions.create(
+            model="llama-3.1-8b-instant",
+            messages=[{"role": "user", "content": prompt}],
+            temperature=0.1,
+            max_tokens=500,
+            response_format={"type": "json_object"},
+        )
+        
+        result = json.loads(completion.choices[0].delta.content or "{}")
+        return {
+            "companies": result.get("companies", []),
+            "roles": result.get("roles", []),
+            "technologies": result.get("technologies", []),
+            "dates": result.get("dates", []),
+            "education": result.get("education", []),
+        }
+    except Exception as e:
+        logger.warning(f"LLM entity extraction failed: {e}")
+        return {"companies": [], "roles": [], "technologies": [], "dates": [], "education": []}
+
+
+# ---------------------------------------------------------
 async def stream_groq_answer(question: str, tone: str = "standard", websocket: Optional[WebSocket] = None):
     q_clean = question.strip()
     q_lower = q_clean.lower()

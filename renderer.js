@@ -23,6 +23,7 @@ let processingWatchdog = null;
 let autoSubmitTimer = null;
 let backendSynced = false;
 let chunksSentCount = 0;
+let chunksDroppedCount = 0;
 let isAnsweringPaused = false;
 let speechActive = false;
 
@@ -372,6 +373,15 @@ async function checkBackendHealth() {
       if (data.has_resume) {
         resumeStatus.textContent = `✅ Resume active (${data.resume_length} chars)`;
         resumeStatus.style.color = "#34d399";
+        // Show extracted entities
+        const ents = data.resume_entities || {};
+        const entList = [];
+        if (ents.companies?.length) entList.push(`Companies: ${ents.companies.slice(0,3).join(", ")}`);
+        if (ents.roles?.length) entList.push(`Roles: ${ents.roles.slice(0,3).join(", ")}`);
+        if (ents.technologies?.length) entList.push(`Tech: ${ents.technologies.slice(0,3).join(", ")}`);
+        if (entList.length > 0) {
+          resumeStatus.textContent += ` | ${entList.join(" • ")}`;
+        }
       }
       if (data.stt_engine) {
         currentEngine = data.stt_engine;
@@ -465,6 +475,22 @@ btnSaveSetup.addEventListener("click", async () => {
   updateEngineBadge();
 
   try {
+    // First, validate the Groq API key if provided
+    if (groqKey) {
+      const keyTest = await fetch(`${API_BASE}/api/test-groq-key`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ groq_api_key: groqKey }),
+      });
+      const keyResult = await keyTest.json();
+      if (!keyResult.valid) {
+        setupFeedback.textContent = `❌ ${keyResult.error}`;
+        setupFeedback.style.color = "#f87171";
+        return;
+      }
+      console.log(`[PhantomCue] Groq key validated: ${keyResult.models_count} models available`);
+    }
+
     const res = await fetch(`${API_BASE}/api/context`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
@@ -854,6 +880,11 @@ async function startAudioCapture() {
   try {
     statusMessage.textContent = `Starting ${chosenSource === "loopback" ? "System Audio" : chosenSource === "mic" ? "Laptop Mic" : "Mic + System"}...`;
 
+    // Pre-flight: ensure WebSocket is connected to backend
+    if (!copilotSocket || copilotSocket.readyState !== WebSocket.OPEN) {
+      throw new Error("Backend not connected. Start the Python backend (port 8000) first.");
+    }
+
     audioContext = new (window.AudioContext || window.webkitAudioContext)();
     if (audioContext.state === "suspended") {
       await audioContext.resume();
@@ -944,6 +975,11 @@ async function startAudioCapture() {
         chunksSentCount += 1;
         if (chunksSentCount === 1 || chunksSentCount % 50 === 0) {
           console.log(`[PhantomCue] Streaming PCM (${chunksSentCount} chunks sent, ${buf.byteLength} bytes)`);
+        }
+      } else {
+        chunksDroppedCount += 1;
+        if (chunksDroppedCount % 50 === 1) {
+          console.warn(`[PhantomCue] Dropped ${chunksDroppedCount} PCM chunks - socket not ready or paused`);
         }
       }
     };
@@ -1177,15 +1213,36 @@ document.getElementById("btnHide").addEventListener("click", () => {
 let isClickThru = false;
 document.getElementById("btnClickThrough").addEventListener("click", () => {
   isClickThru = !isClickThru;
-  if (window.phantomCue) window.phantomCue.setClickThrough(isClickThru);
-  document.getElementById("btnClickThrough").textContent = isClickThru ? "🖱️ Pass: ON" : "🖱️ Pass";
+  const btn = document.getElementById("btnClickThrough");
+  if (window.phantomCue && window.phantomCue.setClickThrough(isClickThru)) {
+    if (isClickThru) {
+      btn.classList.add("click-through-active");
+      btn.textContent = "🖱️ Pass: ON";
+      btn.title = "Click-through ON — use Alt+Shift+C to turn off";
+    } else {
+      btn.classList.remove("click-through-active");
+      btn.textContent = "🖱️ Pass";
+      btn.title = "Toggle Click-Through (Alt+Shift+C)";
+    }
+  }
 });
 
 if (window.phantomCue && window.phantomCue.onStatusUpdate) {
   window.phantomCue.onStatusUpdate((data) => {
     if (data.isClickThrough !== undefined) {
       isClickThru = data.isClickThrough;
-      document.getElementById("btnClickThrough").textContent = isClickThru ? "🖱️ Pass: ON" : "🖱️ Pass";
+      const btn = document.getElementById("btnClickThrough");
+      if (btn) {
+        if (isClickThru) {
+          btn.classList.add("click-through-active");
+          btn.textContent = "🖱️ Pass: ON";
+          btn.title = "Click-through ON — use Alt+Shift+C to turn off";
+        } else {
+          btn.classList.remove("click-through-active");
+          btn.textContent = "🖱️ Pass";
+          btn.title = "Toggle Click-Through (Alt+Shift+C)";
+        }
+      }
     }
     if (data.opacity !== undefined && opacitySlider && opacityValue) {
       const pct = Math.round(data.opacity * 100);

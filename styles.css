@@ -139,6 +139,13 @@ body {
   color: #fff;
 }
 
+.btn-ctrl.click-through-active {
+  background: #ef4444;
+  color: #fff;
+  box-shadow: 0 0 8px rgba(239, 68, 68, 0.6);
+  animation: pulse 1.5s infinite;
+}
+
 .btn-close:hover {
   background: rgba(239, 68, 68, 0.3);
   color: #f87171;
