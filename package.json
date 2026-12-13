@@ -46,12 +46,11 @@
     "extraResources": [
       {
         "from": "backend/dist/phantomcue-backend.exe",
-        "to": "backend/dist/phantomcue-backend.exe"
+        "to": "backend/phantomcue-backend.exe"
       }
     ],
     "win": {
-      "target": "nsis",
-      "icon": "assets/icon.ico"
+      "target": "dir"
     }
   }
 }

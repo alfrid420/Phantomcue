@@ -39,6 +39,7 @@ const viewSetup = document.getElementById("viewSetup");
 const btnStartCopilot = document.getElementById("btnStartCopilot");
 const btnStopCopilot = document.getElementById("btnStopCopilot");
 const btnListenNext = document.getElementById("btnListenNext");
+const btnPauseResume = document.getElementById("btnPauseResume");
 const btnSubmitQuestion = document.getElementById("btnSubmitQuestion");
 const btnClearCopilot = document.getElementById("btnClearCopilot");
 const liveIndicator = document.getElementById("liveIndicator");
@@ -46,6 +47,18 @@ const statusMessage = document.getElementById("statusMessage");
 const engineBadge = document.getElementById("engineBadge");
 const modelBadge = document.getElementById("modelBadge");
 const meterFill = document.getElementById("meterFill");
+
+// Backend connectivity indicator
+const backendStatus = document.createElement("span");
+backendStatus.id = "backendStatus";
+backendStatus.style.cssText = "display:inline-flex;align-items:center;gap:6px;font-size:11px;font-weight:700;margin-left:8px;";
+const backendDot = document.createElement("span");
+backendDot.style.cssText = "width:8px;height:8px;border-radius:50%;background:#64748b;";
+const backendLabel = document.createElement("span");
+backendLabel.textContent = "Backend: connecting...";
+backendStatus.appendChild(backendDot);
+backendStatus.appendChild(backendLabel);
+statusMessage.parentNode?.insertBefore(backendStatus, statusMessage.nextSibling);
 const audioSourceSelect = document.getElementById("audioSourceSelect");
 const micDeviceSelect = document.getElementById("micDeviceSelect");
 const opacitySlider = document.getElementById("opacitySlider");
@@ -150,6 +163,16 @@ document.addEventListener("DOMContentLoaded", async () => {
 
   if (btnListenNext) {
     btnListenNext.addEventListener("click", () => resumeForNextQuestion());
+  }
+
+  if (btnPauseResume) {
+    btnPauseResume.addEventListener("click", () => {
+      if (isAnsweringPaused) {
+        resumeForNextQuestion();
+      } else {
+        enterAnsweringPause();
+      }
+    });
   }
 
   tabLive.addEventListener("click", () => switchTab("live"));
@@ -341,6 +364,11 @@ async function checkBackendHealth() {
     if (res.ok) {
       const data = await res.json();
       await syncSavedContextToBackend();
+      // Update backend status indicator
+      const dot = document.getElementById("backendStatus")?.querySelector("span");
+      const label = document.getElementById("backendStatus")?.querySelector("span:last-child");
+      if (dot) dot.style.background = "#10b981";
+      if (label) label.textContent = "Backend: Online";
       if (data.has_resume) {
         resumeStatus.textContent = `✅ Resume active (${data.resume_length} chars)`;
         resumeStatus.style.color = "#34d399";
@@ -355,6 +383,10 @@ async function checkBackendHealth() {
       fetchActiveGroqModels();
     }
   } catch (e) {
+    const dot = document.getElementById("backendStatus")?.querySelector("span");
+    const label = document.getElementById("backendStatus")?.querySelector("span:last-child");
+    if (dot) dot.style.background = "#ef4444";
+    if (label) label.textContent = "Backend: Offline — Start Python backend first";
     setTimeout(checkBackendHealth, 1200);
   }
 }
@@ -496,6 +528,10 @@ function initWebSocket() {
 
   copilotSocket.onopen = async () => {
     console.log("[PhantomCue] WebSocket connected to backend copilot at", WS_BASE);
+    const dot = document.getElementById("backendStatus")?.querySelector("span");
+    const label = document.getElementById("backendStatus")?.querySelector("span:last-child");
+    if (dot) dot.style.background = "#10b981";
+    if (label) label.textContent = "Backend: Online";
     await syncSavedContextToBackend();
     if (!isListening && !isStartingCapture) {
       startAudioCapture();
@@ -512,10 +548,18 @@ function initWebSocket() {
   };
 
   copilotSocket.onclose = () => {
+    const dot = document.getElementById("backendStatus")?.querySelector("span");
+    const label = document.getElementById("backendStatus")?.querySelector("span:last-child");
+    if (dot) dot.style.background = "#ef4444";
+    if (label) label.textContent = "Backend: Offline — reconnecting...";
     setTimeout(initWebSocket, 2000);
   };
 
   copilotSocket.onerror = (err) => {
+    const dot = document.getElementById("backendStatus")?.querySelector("span");
+    const label = document.getElementById("backendStatus")?.querySelector("span:last-child");
+    if (dot) dot.style.background = "#ef4444";
+    if (label) label.textContent = "Backend: Connection error";
     console.error("[PhantomCue] WebSocket error:", err);
   };
 }
@@ -539,8 +583,13 @@ function enterAnsweringPause() {
     copilotSocket.send(JSON.stringify({ type: "pause_stt" }));
   }
   if (btnListenNext) btnListenNext.style.display = "inline-flex";
+  if (btnPauseResume) {
+    btnPauseResume.style.display = "inline-flex";
+    btnPauseResume.textContent = "▶ Resume";
+    btnPauseResume.title = "Resume listening (Shift+Alt+P or Alt+Shift+L)";
+  }
   liveIndicator.classList.remove("pulsing");
-  statusMessage.textContent = "🔇 Paused while you answer — Click '▶ Listen Next' (or Alt+Shift+L) when done";
+  statusMessage.textContent = "🔇 Paused while you answer — Click '▶ Resume' or '▶ Listen Next' (or Alt+Shift+L) when done";
 }
 
 function resumeForNextQuestion() {
@@ -557,6 +606,11 @@ function resumeForNextQuestion() {
     copilotSocket.send(JSON.stringify({ type: "resume_stt" }));
   }
   if (btnListenNext) btnListenNext.style.display = "none";
+  if (btnPauseResume) {
+    btnPauseResume.style.display = "none";
+    btnPauseResume.textContent = "⏸️ Pause";
+    btnPauseResume.title = "Pause listening (Shift+Alt+P)";
+  }
   liveIndicator.classList.add("pulsing");
   if (!isProcessing && liveQuestion) {
     liveQuestion.textContent = "Listening for next question...";
@@ -586,15 +640,12 @@ function scheduleAutoSubmit() {
     clearTimeout(autoSubmitTimer);
     autoSubmitTimer = null;
   }
-  if (speechActive || isProcessing || isAnsweringPaused || !hasLiveTranscript) {
-    return;
-  }
   const text = currentQuestion.trim();
   if (text.length <= 4) return;
 
-  const waitMs = looksIncompleteQuestion(text) ? 3200 : 1600;
+  const waitMs = looksIncompleteQuestion(text) ? 3000 : 1500;
   autoSubmitTimer = setTimeout(() => {
-    if (!speechActive && !isProcessing && !isAnsweringPaused && hasLiveTranscript && currentQuestion.trim().length > 4) {
+    if (!isProcessing && !isAnsweringPaused && hasLiveTranscript && currentQuestion.trim().length > 4) {
       submitQuestion(currentQuestion);
     }
   }, waitMs);
@@ -619,11 +670,20 @@ function handleWebSocketMessage(data) {
           clearTimeout(autoSubmitTimer);
           autoSubmitTimer = null;
         }
-        if (!isProcessing && !isAnsweringPaused && liveQuestion) {
-          liveQuestion.classList.add("transcribing");
-          if (!hasLiveTranscript) {
-            liveQuestion.textContent = "Listening to question...";
-          }
+      } else {
+        // Speech stopped — trigger auto-submit after a short delay
+        if (!isProcessing && !isAnsweringPaused && hasLiveTranscript && currentQuestion.trim().length > 4) {
+          autoSubmitTimer = setTimeout(() => {
+            if (!isProcessing && !isAnsweringPaused && hasLiveTranscript && currentQuestion.trim().length > 4) {
+              submitQuestion(currentQuestion);
+            }
+          }, 1000);
+        }
+      }
+      if (!isProcessing && !isAnsweringPaused && liveQuestion) {
+        liveQuestion.classList.add("transcribing");
+        if (!hasLiveTranscript) {
+          liveQuestion.textContent = "Listening to question...";
         }
       } else if (hasLiveTranscript && !isProcessing && !isAnsweringPaused) {
         scheduleAutoSubmit();
@@ -631,23 +691,19 @@ function handleWebSocketMessage(data) {
       break;
 
     case "transcript_interim":
-      if (!isProcessing && !isAnsweringPaused) {
-        currentQuestion = data.text;
-        hasLiveTranscript = true;
-        liveQuestion.textContent = data.text;
-        liveQuestion.classList.add("transcribing");
-      }
+      currentQuestion = data.text;
+      hasLiveTranscript = true;
+      liveQuestion.textContent = data.text;
+      liveQuestion.classList.add("transcribing");
       break;
 
     case "transcript_final":
-      if (!isProcessing && !isAnsweringPaused) {
-        currentQuestion = data.text;
-        hasLiveTranscript = true;
-        liveQuestion.textContent = data.text;
-        liveQuestion.classList.remove("transcribing");
-        if (!speechActive) {
-          scheduleAutoSubmit();
-        }
+      currentQuestion = data.text;
+      hasLiveTranscript = true;
+      liveQuestion.textContent = data.text;
+      liveQuestion.classList.remove("transcribing");
+      if (!isProcessing && !isAnsweringPaused && !speechActive) {
+        scheduleAutoSubmit();
       }
       break;
 
@@ -876,6 +932,12 @@ async function startAudioCapture() {
     chunksSentCount = 0;
     isListening = true;
 
+    if (btnPauseResume) {
+      btnPauseResume.style.display = "inline-flex";
+      btnPauseResume.textContent = "⏸️ Pause";
+      btnPauseResume.title = "Pause listening (Shift+Alt+P)";
+    }
+
     const sendPcmBuffer = (buf) => {
       if (isListening && !isAnsweringPaused && copilotSocket && copilotSocket.readyState === WebSocket.OPEN) {
         copilotSocket.send(buf);
@@ -995,6 +1057,7 @@ function stopAudioCapture(keepUiReady = false) {
   isAnsweringPaused = false;
   speechActive = false;
   if (btnListenNext) btnListenNext.style.display = "none";
+  if (btnPauseResume) btnPauseResume.style.display = "none";
   if (!keepUiReady && copilotSocket && copilotSocket.readyState === WebSocket.OPEN) {
     copilotSocket.send(JSON.stringify({ type: "clear" }));
   }
@@ -1051,9 +1114,16 @@ document.addEventListener("keydown", (e) => {
       submitQuestion(target.text);
       if (target.fromManual) manualQuestionInput.value = "";
     }
-  } else if (e.ctrlKey && e.code === "Space" && isAnsweringPaused) {
+  } else if (e.altKey && e.shiftKey && e.code === "KeyL" && isAnsweringPaused) {
     e.preventDefault();
     resumeForNextQuestion();
+  } else if (e.shiftKey && e.altKey && e.code === "KeyP") {
+    e.preventDefault();
+    if (isAnsweringPaused) {
+      resumeForNextQuestion();
+    } else if (isListening) {
+      enterAnsweringPause();
+    }
   }
 });
 

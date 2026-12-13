@@ -220,19 +220,27 @@ async def get_models():
 async def upload_resume(file: UploadFile = File(...)):
     try:
         content = await file.read()
+        if len(content) == 0:
+            raise HTTPException(status_code=400, detail="Empty file uploaded.")
+        if len(content) > 10 * 1024 * 1024:
+            raise HTTPException(status_code=400, detail="File too large (max 10MB).")
+
         extracted_text = ""
         if file.filename.lower().endswith(".pdf"):
-            pdf_reader = pypdf.PdfReader(io.BytesIO(content))
-            for page in pdf_reader.pages:
-                text = page.extract_text()
-                if text:
-                    extracted_text += text + "\n"
+            try:
+                pdf_reader = pypdf.PdfReader(io.BytesIO(content))
+                for page in pdf_reader.pages:
+                    text = page.extract_text()
+                    if text:
+                        extracted_text += text + "\n"
+            except Exception as e:
+                raise HTTPException(status_code=400, detail=f"PDF parse error: {str(e)}")
         else:
             extracted_text = content.decode("utf-8", errors="ignore")
 
         extracted_text = extracted_text.strip()
         if not extracted_text:
-            raise HTTPException(status_code=400, detail="Could not extract text from file.")
+            raise HTTPException(status_code=400, detail="Could not extract text from file. Try a text-based PDF or TXT file.")
 
         context.resume_text = extracted_text
         context.save_state()
@@ -436,7 +444,7 @@ class VADSegmenter:
         self.hangover_frames = max(1, int(1250 / self.frame_ms))    # 1.25s pause ends utterance so mid-sentence breaths don't cut off questions
         self.max_segment_frames = max(1, int(12000 / self.frame_ms)) # 12s max chunk for full multi-clause questions
         self.min_segment_frames = max(1, int(450 / self.frame_ms))   # 450ms speech minimum
-        self.base_threshold = 90.0
+        self.base_threshold = 60.0
         self.frames_in_segment = 0
         self.speech_frames = 0
         self.noise_floor = 45.0
