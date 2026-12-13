@@ -1,0 +1,201 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>PhantomCue - Stealth AI Interview Copilot</title>
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <div class="overlay-container">
+    <!-- Stealth Draggable Header -->
+    <header class="header">
+      <div class="title-group">
+        <div class="brand">
+          <span>⚡ PhantomCue</span>
+          <span class="stealth-badge">STEALTH</span>
+        </div>
+        <div class="nav-tabs">
+          <button class="tab-btn active" id="tabLive">Live</button>
+          <button class="tab-btn" id="tabSetup">Resume &amp; Setup</button>
+        </div>
+      </div>
+
+      <div class="window-controls">
+        <button class="btn-ctrl" id="btnClickThrough" title="Toggle Click-Through (Alt+Shift+C)">🖱️ Pass</button>
+        <button class="btn-ctrl" id="btnHide" title="Hide (Alt+Shift+H)">_</button>
+        <button class="btn-ctrl btn-close" id="btnClose" title="Close">✕</button>
+      </div>
+    </header>
+
+    <!-- LIVE COPILOT VIEW -->
+    <main class="view-content" id="viewLive">
+      <!-- Primary Controls Bar (Always visible even in short/compact windows) -->
+      <section class="live-bar">
+        <div class="toolbar-row">
+          <div class="audio-indicator-wrap">
+            <div class="status-dot" id="liveIndicator"></div>
+
+            <!-- Audio Source Selector -->
+            <select class="audio-source-select" id="audioSourceSelect" title="Select audio input">
+              <option value="loopback">🎧 System Audio (YouTube/Zoom)</option>
+              <option value="mic">🎙️ Laptop Mic</option>
+              <option value="both">🔊 Both (Mic + System)</option>
+            </select>
+
+            <!-- Specific Mic Device Dropdown -->
+            <select class="audio-source-select" id="micDeviceSelect" style="max-width: 135px; display: none;" title="Select microphone">
+              <option value="default">Default Mic</option>
+            </select>
+
+            <!-- Live VU Level Meter -->
+            <div class="audio-meter-wrap" title="Audio Activity Level">
+              <span class="vol-label">VOL</span>
+              <div class="meter-bar">
+                <div class="meter-fill" id="meterFill"></div>
+              </div>
+            </div>
+          </div>
+
+          <div class="action-btns">
+            <button class="btn-action btn-start" id="btnStartCopilot">🎙️ Start</button>
+            <button class="btn-action btn-stop" id="btnStopCopilot" style="display: none;">⏸️ Stop</button>
+            <button class="btn-action btn-next" id="btnListenNext" style="display: none;" title="Resume listening for next question (Alt+Shift+L)">▶ Listen Next</button>
+            <button class="btn-action btn-answer" id="btnSubmitQuestion" title="Answer current question now (Ctrl+Enter)">⚡ Answer</button>
+            <button class="btn-action btn-clear" id="btnClearCopilot" title="Clear screen">🗑️</button>
+          </div>
+        </div>
+
+        <div class="toolbar-row toolbar-secondary">
+          <div class="tone-selector">
+            <button class="tone-btn active-tone" id="btnToneStandard" title="Natural 30-45s spoken answer">Standard</button>
+            <button class="tone-btn" id="btnToneConcise" title="Quick 15-20s answer">Concise</button>
+            <button class="tone-btn" id="btnToneTechnical" title="Deep architecture &amp; metrics">Technical</button>
+          </div>
+
+          <div class="opacity-control" title="Adjust window transparency">
+            <span class="opacity-label">Opacity</span>
+            <input type="range" id="opacitySlider" min="15" max="100" value="95">
+            <span id="opacityValue">95%</span>
+          </div>
+        </div>
+      </section>
+
+      <!-- Status banner -->
+      <div id="audioStatusText" class="status-banner">
+        <span id="statusMessage">Ready. Select System Audio or Mic and click Start.</span>
+        <span id="modelBadge" class="model-badge">Model: Auto</span>
+      </div>
+
+      <!-- Interviewer's Question Panel -->
+      <section class="question-panel">
+        <div class="panel-label">
+          <span>Question / Live Input</span>
+          <span class="engine-badge" id="engineBadge">STT: Groq Whisper</span>
+        </div>
+        <div class="question-text" id="liveQuestion">Listening for interviewer audio...</div>
+      </section>
+
+      <!-- Real-Time AI Teleprompter Answer Panel -->
+      <section class="teleprompter-panel">
+        <div class="panel-label">
+          <span>Your Spoken Answer</span>
+          <span style="font-size: 9px; color: #10b981;">1st-Person Human Tone</span>
+        </div>
+        <div class="teleprompter-content" id="liveAnswer">
+          <span class="placeholder">Your tailored, natural spoken answer will stream here live...</span>
+        </div>
+      </section>
+
+      <!-- Manual Question / Zoom Chat Input Bar -->
+      <footer class="manual-bar">
+        <input type="text" class="input-field" id="manualQuestionInput" placeholder="Type or paste a question &amp; press Enter...">
+        <button class="btn-action btn-answer" id="btnAskManual">Ask</button>
+      </footer>
+    </main>
+
+    <!-- SETUP & RESUME / JD CONFIGURATION VIEW -->
+    <main class="view-content" id="viewSetup" style="display: none;">
+      <div class="setup-container">
+        <!-- Speech-to-Text Engine Choice -->
+        <div class="setup-group">
+          <label class="setup-label">Speech-to-Text Engine</label>
+          <div style="display: flex; gap: 8px; flex-wrap: wrap;">
+            <label class="radio-card">
+              <input type="radio" name="sttEngine" value="groq" checked id="radioEngineGroq">
+              <span><strong>⚡ Groq Whisper</strong> (Uses your Groq key)</span>
+            </label>
+            <label class="radio-card">
+              <input type="radio" name="sttEngine" value="deepgram" id="radioEngineDeepgram">
+              <span><strong>🎙️ Deepgram Nova-2</strong></span>
+            </label>
+          </div>
+        </div>
+
+        <!-- Groq Model Selector -->
+        <div class="setup-group">
+          <label class="setup-label">Groq AI Model (Auto-Discovered)</label>
+          <select class="input-field" id="modelSelect">
+            <option value="auto">Auto-Select Best Active Model (Recommended)</option>
+            <option value="llama-3.3-70b-versatile">llama-3.3-70b-versatile</option>
+            <option value="llama-3.1-8b-instant">llama-3.1-8b-instant</option>
+          </select>
+        </div>
+
+        <!-- Resume Upload -->
+        <div class="setup-group">
+          <label class="setup-label">1. Candidate Resume (PDF or TXT)</label>
+          <div class="file-row">
+            <button class="btn-upload" id="btnBrowseResume">📄 Browse Resume</button>
+            <input type="file" id="resumeFileInput" accept=".pdf,.txt" style="display: none;">
+            <span id="resumeStatus" style="font-size: 11px; color: #94a3b8;">No resume loaded yet.</span>
+          </div>
+        </div>
+
+        <!-- Target Role -->
+        <div class="setup-group">
+          <label class="setup-label">2. Target Role / Seniority</label>
+          <input type="text" class="input-field" id="targetRoleInput" placeholder="e.g. Senior Full-Stack Engineer">
+        </div>
+
+        <!-- Job Description -->
+        <div class="setup-group">
+          <label class="setup-label">3. Target Job Description</label>
+          <textarea class="textarea-field" id="jobDescriptionInput" rows="3" placeholder="Paste key job requirements here so the AI aligns your answers..."></textarea>
+        </div>
+
+        <!-- Additional Information -->
+        <div class="setup-group">
+          <label class="setup-label">4. Additional Context (Optional)</label>
+          <textarea class="textarea-field" id="additionalInfoInput" rows="2" placeholder="e.g. 'Focus on backend &amp; system design examples'"></textarea>
+        </div>
+
+        <!-- API Keys -->
+        <div class="setup-group" style="display: grid; grid-template-columns: 1fr 1fr; gap: 8px;">
+          <div>
+            <label class="setup-label">Groq API Key (Required)</label>
+            <input type="password" class="input-field" id="groqKeyInput" placeholder="gsk_..." style="width: 100%;">
+          </div>
+          <div>
+            <label class="setup-label">Deepgram Key (Optional)</label>
+            <input type="password" class="input-field" id="deepgramKeyInput" placeholder="Optional..." style="width: 100%;">
+          </div>
+        </div>
+
+        <button class="btn-save-all" id="btnSaveSetup">💾 Save &amp; Activate Copilot</button>
+        <div id="setupFeedback" style="font-size: 11px; text-align: center; height: 14px;"></div>
+
+        <!-- Hotkeys Footer -->
+        <div class="hotkey-cheat">
+          <span><kbd>Alt+Shift+H</kbd> Hide/Show</span>
+          <span><kbd>Alt+Shift+C</kbd> Click-Through</span>
+          <span><kbd>Alt+Shift+X</kbd> Panic Hide</span>
+          <span><kbd>Alt+Shift+↑/↓</kbd> Opacity</span>
+        </div>
+      </div>
+    </main>
+  </div>
+
+  <script src="renderer.js"></script>
+</body>
+</html>

@@ -1,0 +1,29 @@
+# Node
+node_modules/
+npm-debug.log
+yarn-error.log
+package-lock.json
+
+# Electron
+dist/
+build/
+*.tmp
+
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+*.env
+.backend/
+
+# PyInstaller
+backend/dist/
+backend/build/
+*.spec
+
+# OS
+.DS_Store
+Thumbs.db
+
+# Logs
+*.log

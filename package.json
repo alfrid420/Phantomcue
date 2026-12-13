@@ -1,0 +1,57 @@
+{
+  "name": "phantomcue",
+  "version": "1.0.0",
+  "description": "PhantomCue - Stealth AI Interview Copilot for Windows",
+  "main": "main.js",
+  "scripts": {
+    "start": "electron .",
+    "build": "powershell -ExecutionPolicy Bypass -File build.ps1",
+    "pack": "electron-builder --dir",
+    "dist": "electron-builder --win"
+  },
+  "keywords": [
+    "ai",
+    "interview-copilot",
+    "stealth",
+    "electron",
+    "audio-loopback"
+  ],
+  "author": "PhantomCue Developer",
+  "license": "MIT",
+  "dependencies": {
+    "dotenv": "^16.4.7",
+    "koffi": "^2.9.3",
+    "ws": "^8.18.0"
+  },
+  "devDependencies": {
+    "electron": "^33.2.1",
+    "electron-builder": "^24.13.3"
+  },
+  "build": {
+    "appId": "com.phantomcue.app",
+    "productName": "PhantomCue",
+    "directories": {
+      "output": "dist",
+      "app": "."
+    },
+    "files": [
+      "main.js",
+      "renderer.js",
+      "preload.js",
+      "index.html",
+      "styles.css",
+      "backend/dist/phantomcue-backend.exe",
+      "node_modules/**/*"
+    ],
+    "extraResources": [
+      {
+        "from": "backend/dist/phantomcue-backend.exe",
+        "to": "backend/dist/phantomcue-backend.exe"
+      }
+    ],
+    "win": {
+      "target": "nsis",
+      "icon": "assets/icon.ico"
+    }
+  }
+}

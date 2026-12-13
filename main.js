@@ -1,0 +1,308 @@
+/**
+ * PhantomCue - 100% Stealth AI Interview Copilot for Windows
+ * main.js - Core Process with Privileged Secure Media Scheme, Loopback Audio & Stealth
+ */
+
+const { app, BrowserWindow, protocol, session, desktopCapturer, globalShortcut, ipcMain, screen, dialog } = require('electron');
+const path = require('path');
+const { spawn, execSync } = require('child_process');
+const fs = require('fs');
+require('dotenv').config();
+
+// Register file:// as a secure scheme so Chromium allows getUserMedia & AudioWorklet
+protocol.registerSchemesAsPrivileged([
+  {
+    scheme: 'file',
+    privileges: {
+      standard: true,
+      secure: true,
+      supportFetchAPI: true,
+      corsEnabled: true,
+      bypassCSP: true
+    }
+  }
+]);
+
+// Ensure AudioContext can start/resume immediately without a user gesture, and audio service runs cleanly
+app.commandLine.appendSwitch('autoplay-policy', 'no-user-gesture-required');
+app.commandLine.appendSwitch('enable-features', 'AudioServiceOutOfProcess');
+app.commandLine.appendSwitch('allow-file-access-from-files');
+
+let mainWindow = null;
+let pythonProcess = null;
+let isClickThrough = false;
+let currentOpacity = 0.95;
+
+/**
+ * Force kills any stale python process on port 8000 so fresh backend code always runs.
+ */
+function killStalePort8000() {
+  try {
+    if (process.platform === 'win32') {
+      execSync(
+        'powershell -Command "Get-NetTCPConnection -LocalPort 8000 -ErrorAction SilentlyContinue | ForEach-Object { Stop-Process -Id $_.OwningProcess -Force -ErrorAction SilentlyContinue }"',
+        { stdio: 'ignore' }
+      );
+    }
+  } catch (e) {
+    // Ignore if nothing is listening on port 8000
+  }
+}
+
+async function launchPythonBackend() {
+  killStalePort8000();
+
+  if (app.isPackaged) {
+    const backendExe = path.join(process.resourcesPath, 'backend', 'phantomcue-backend.exe');
+    console.log(`[PhantomCue] Spawning packaged backend: ${backendExe}`);
+    pythonProcess = spawn(backendExe, [], {
+      cwd: path.dirname(backendExe),
+      env: { ...process.env, PHANTOMCUE_DATA_DIR: app.getPath('userData') },
+      windowsHide: true,
+      stdio: 'pipe',
+      shell: false
+    });
+  } else {
+    const backendScript = path.join(__dirname, 'backend', 'main.py');
+    console.log(`[PhantomCue] Spawning fresh Python backend: python ${backendScript}`);
+    pythonProcess = spawn('python', [backendScript], {
+      cwd: path.join(__dirname, 'backend'),
+      stdio: 'pipe',
+      shell: true
+    });
+  }
+
+  pythonProcess.stdout.on('data', (data) => {
+    console.log(`[Backend] ${data.toString().trim()}`);
+  });
+
+  pythonProcess.stderr.on('data', (data) => {
+    console.error(`[Backend ERR] ${data.toString().trim()}`);
+  });
+
+  pythonProcess.on('close', (code) => {
+    console.log(`[PhantomCue] Backend process exited with code ${code}`);
+    pythonProcess = null;
+  });
+}
+
+/**
+ * Windows Win32 API Display Affinity (WDA_EXCLUDEFROMCAPTURE = 17)
+ */
+function applyWindowsStealthAffinity(win) {
+  if (process.platform !== 'win32') return false;
+
+  try {
+    const koffi = require('koffi');
+    const user32 = koffi.load('user32.dll');
+    const SetWindowDisplayAffinity = user32.func('bool __stdcall SetWindowDisplayAffinity(uintptr_t hWnd, uint32 dwAffinity)');
+
+    const handleBuffer = win.getNativeWindowHandle();
+    const hwnd = process.arch === 'x64'
+      ? handleBuffer.readBigUInt64LE(0)
+      : handleBuffer.readUInt32LE(0);
+
+    const WDA_EXCLUDEFROMCAPTURE = 0x00000011; // 17
+    const success = SetWindowDisplayAffinity(hwnd, WDA_EXCLUDEFROMCAPTURE);
+
+    if (success) {
+      console.log(`[PhantomCue] ✅ Stealth API Success: SetWindowDisplayAffinity(hwnd=${hwnd}, 17) active.`);
+      return true;
+    }
+    return false;
+  } catch (err) {
+    console.error('[PhantomCue] ❌ Error applying SetWindowDisplayAffinity via Koffi:', err);
+    return false;
+  }
+}
+
+/**
+ * Explicitly auto-grant microphone, audio-capture, and silent WASAPI loopback system audio.
+ */
+function setupAudioAndMediaPermissions() {
+  // Use types: ['screen'] ONLY so audio: 'loopback' always pairs with a valid screen source
+  session.defaultSession.setDisplayMediaRequestHandler((request, callback) => {
+    desktopCapturer.getSources({ types: ['screen'] }).then((sources) => {
+      if (sources.length > 0) {
+        console.log(`[PhantomCue] 🎙️ Auto-authorizing loopback audio for screen: "${sources[0].name}"`);
+        callback({ video: sources[0], audio: 'loopback' });
+      } else {
+        console.warn('[PhantomCue] ⚠️ No screen sources found for loopback capture');
+        callback({});
+      }
+    }).catch((err) => {
+      console.error('[PhantomCue] Failed to query screen sources:', err);
+      callback({});
+    });
+  }, { useSystemPicker: false });
+
+  session.defaultSession.setPermissionRequestHandler((webContents, permission, callback) => {
+    console.log(`[PhantomCue] Auto-granting permission request: ${permission}`);
+    callback(true);
+  });
+
+  session.defaultSession.setPermissionCheckHandler(() => true);
+}
+
+function createStealthWindow() {
+  const primaryDisplay = screen.getPrimaryDisplay();
+  const { width: screenWidth } = primaryDisplay.workAreaSize;
+
+  const windowWidth = 680;
+  const windowHeight = 520;
+
+  mainWindow = new BrowserWindow({
+    width: windowWidth,
+    height: windowHeight,
+    minWidth: 380,
+    minHeight: 300,
+    x: Math.round((screenWidth - windowWidth) / 2),
+    y: 30,
+    transparent: true,
+    frame: false,
+    alwaysOnTop: true,
+    skipTaskbar: true,
+    hasShadow: false,
+    resizable: true,
+    focusable: true,
+    show: false,
+    opacity: currentOpacity,
+    webPreferences: {
+      preload: path.join(__dirname, 'preload.js'),
+      contextIsolation: true,
+      nodeIntegration: false,
+      sandbox: false,
+      backgroundThrottling: false
+    }
+  });
+
+  mainWindow.setContentProtection(true);
+  mainWindow.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true });
+  mainWindow.setAlwaysOnTop(true, 'screen-saver');
+
+  mainWindow.loadFile('index.html');
+
+  mainWindow.once('ready-to-show', () => {
+    mainWindow.show();
+    applyWindowsStealthAffinity(mainWindow);
+  });
+
+  mainWindow.on('closed', () => {
+    mainWindow = null;
+  });
+}
+
+function registerGlobalHotkeys() {
+  globalShortcut.register('Alt+Shift+H', () => {
+    if (!mainWindow) return;
+    if (mainWindow.isVisible()) mainWindow.hide();
+    else mainWindow.show();
+  });
+
+  globalShortcut.register('Alt+Shift+C', () => {
+    if (!mainWindow) return;
+    isClickThrough = !isClickThrough;
+    mainWindow.setIgnoreMouseEvents(isClickThrough, { forward: true });
+    mainWindow.webContents.send('status-update', { isClickThrough });
+  });
+
+  globalShortcut.register('Alt+Shift+X', () => {
+    if (mainWindow) mainWindow.hide();
+  });
+
+  globalShortcut.register('Alt+Shift+Up', () => {
+    if (!mainWindow) return;
+    currentOpacity = Math.min(1.0, currentOpacity + 0.05);
+    mainWindow.setOpacity(currentOpacity);
+    mainWindow.webContents.send('status-update', { opacity: currentOpacity });
+  });
+
+  globalShortcut.register('Alt+Shift+Down', () => {
+    if (!mainWindow) return;
+    currentOpacity = Math.max(0.15, currentOpacity - 0.05);
+    mainWindow.setOpacity(currentOpacity);
+    mainWindow.webContents.send('status-update', { opacity: currentOpacity });
+  });
+
+  // Alt+Shift+L: Resume listening for the next question after you finish answering
+  globalShortcut.register('Alt+Shift+L', () => {
+    if (!mainWindow) return;
+    mainWindow.webContents.send('status-update', { resumeListening: true });
+  });
+}
+
+function setupIPCHandlers() {
+  ipcMain.on('set-click-through', (event, enable) => {
+    if (mainWindow) {
+      isClickThrough = enable;
+      mainWindow.setIgnoreMouseEvents(isClickThrough, { forward: true });
+    }
+  });
+
+  ipcMain.on('set-opacity', (event, val) => {
+    if (mainWindow && typeof val === 'number') {
+      currentOpacity = Math.max(0.1, Math.min(1.0, val));
+      mainWindow.setOpacity(currentOpacity);
+    }
+  });
+
+  ipcMain.on('hide-window', () => { if (mainWindow) mainWindow.hide(); });
+  ipcMain.on('close-window', () => { if (mainWindow) mainWindow.close(); });
+  ipcMain.handle('reapply-stealth', () => {
+    if (mainWindow) return applyWindowsStealthAffinity(mainWindow);
+    return false;
+  });
+
+  ipcMain.handle('select-resume-file', async () => {
+    const result = await dialog.showOpenDialog(mainWindow, {
+      title: 'Select Resume (PDF or TXT)',
+      filters: [{ name: 'Documents', extensions: ['pdf', 'txt'] }, { name: 'All Files', extensions: ['*'] }],
+      properties: ['openFile']
+    });
+
+    if (!result.canceled && result.filePaths.length > 0) {
+      const filePath = result.filePaths[0];
+      const fileName = path.basename(filePath);
+      const buffer = fs.readFileSync(filePath);
+      return {
+        path: filePath,
+        name: fileName,
+        data: buffer.toString('base64'),
+        isPdf: fileName.toLowerCase().endsWith('.pdf')
+      };
+    }
+    return null;
+  });
+}
+
+app.whenReady().then(async () => {
+  setupAudioAndMediaPermissions();
+  setupIPCHandlers();
+  await launchPythonBackend();
+  createStealthWindow();
+  registerGlobalHotkeys();
+
+  app.on('activate', () => {
+    if (BrowserWindow.getAllWindows().length === 0) createStealthWindow();
+  });
+});
+
+app.on('will-quit', () => {
+  globalShortcut.unregisterAll();
+  if (pythonProcess) {
+    try {
+      if (process.platform === 'win32' && pythonProcess.pid) {
+        execSync(`taskkill /pid ${pythonProcess.pid} /T /F`, { stdio: 'ignore' });
+      } else {
+        pythonProcess.kill();
+      }
+    } catch (e) {
+      // Ignore if already exited
+    }
+    pythonProcess = null;
+  }
+});
+
+app.on('window-all-closed', () => {
+  if (process.platform !== 'darwin') app.quit();
+});
