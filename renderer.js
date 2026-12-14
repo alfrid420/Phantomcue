@@ -99,7 +99,7 @@ class DownsamplerProcessor extends AudioWorkletProcessor {
     super();
     this.ratio = sampleRate / 16000;
     this.pcmBuffer = [];
-    this.CHUNK_SIZE = 2048;
+    this.CHUNK_SIZE = 4096;
   }
 
   process(inputs) {

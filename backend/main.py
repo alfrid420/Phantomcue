@@ -637,14 +637,16 @@ class VADSegmenter:
         self.pre_roll_max_bytes = int(sample_rate * 0.3) * 2
         self.speech_started = False
         self.silence_frames = 0
-        self.hangover_frames = max(1, int(1250 / self.frame_ms))    # 1.25s pause ends utterance so mid-sentence breaths don't cut off questions
+        self.hangover_frames = max(1, int(400 / self.frame_ms))    # 400ms pause ends utterance (faster response)
         self.max_segment_frames = max(1, int(12000 / self.frame_ms)) # 12s max chunk for full multi-clause questions
-        self.min_segment_frames = max(1, int(450 / self.frame_ms))   # 450ms speech minimum
+        self.min_segment_frames = max(1, int(250 / self.frame_ms))   # 250ms speech minimum
         self.base_threshold = 60.0
         self.frames_in_segment = 0
         self.speech_frames = 0
         self.noise_floor = 45.0
         self.last_rms = 0.0
+        self.interim_frame_counter = 0  # counts frames since last interim emission
+        self.interim_emit_frames = max(1, int(450 / self.frame_ms))  # emit interim every 450ms during speech
 
     def _rms(self, frame: bytes) -> float:
         n = len(frame) // 2
@@ -656,7 +658,7 @@ class VADSegmenter:
             total += val * val
         return (total / n) ** 0.5
 
-    def push(self, pcm_data: bytes) -> List[bytes]:
+    def push(self, pcm_data: bytes) -> List[tuple]:
         self.buffer.extend(pcm_data)
         segments = []
 
@@ -678,16 +680,30 @@ class VADSegmenter:
                     self.frames_in_segment = 0
                     self.speech_frames = 0
                     self.silence_frames = 0
+                    self.interim_frame_counter = 0
                     # Prepend pre-roll so initial consonant isn't cut off
                     self.segment.extend(self.pre_roll)
                 self.silence_frames = 0
                 self.speech_frames += 1
                 self.segment.extend(frame)
                 self.frames_in_segment += 1
+
+                # Emit interim segment periodically during speech for real-time display
+                self.interim_frame_counter += 1
+                if self.interim_frame_counter >= self.interim_emit_frames and len(self.segment) >= 8000:
+                    segments.append(("interim", bytes(self.segment)))
+                    self.interim_frame_counter = 0
+
             elif self.speech_started:
                 self.silence_frames += 1
                 self.segment.extend(frame)
                 self.frames_in_segment += 1
+                self.interim_frame_counter += 1
+
+                # Emit interim segment periodically during speech
+                if self.interim_frame_counter >= self.interim_emit_frames and len(self.segment) >= 8000:
+                    segments.append(("interim", bytes(self.segment)))
+                    self.interim_frame_counter = 0
             else:
                 # Maintain rolling pre-roll buffer during silence
                 self.pre_roll.extend(frame)
@@ -700,13 +716,14 @@ class VADSegmenter:
                     or self.frames_in_segment >= self.max_segment_frames
                 )
                 if ended:
-                    if self.speech_frames >= self.min_segment_frames and len(self.segment) >= 12000:
-                        segments.append(bytes(self.segment))
+                    if self.speech_frames >= self.min_segment_frames and len(self.segment) >= 8000:
+                        segments.append(("final", bytes(self.segment)))
                     self.segment = bytearray()
                     self.speech_started = False
                     self.silence_frames = 0
                     self.frames_in_segment = 0
                     self.speech_frames = 0
+                    self.interim_frame_counter = 0
 
         return segments
 
@@ -798,8 +815,8 @@ class GroqWhisperSTT(STTEngine):
                 f"noise_floor={self.vad_segmenter.noise_floor:.1f}, queue={self.segment_queue.qsize()}"
             )
 
-        for segment in segments:
-            await self.segment_queue.put(segment)
+        for seg_type, segment in segments:
+            await self.segment_queue.put((seg_type, segment))
 
         is_active = self.vad_segmenter.speech_started or self._is_transcribing or not self.segment_queue.empty()
         await self._notify_activity(is_active)
@@ -807,12 +824,15 @@ class GroqWhisperSTT(STTEngine):
     async def _transcription_worker(self):
         try:
             while True:
-                pcm_data = await self.segment_queue.get()
+                seg_type, pcm_data = await self.segment_queue.get()
                 try:
                     if not self.paused:
                         self._is_transcribing = True
                         await self._notify_activity(True)
-                        await self._transcribe_segment(pcm_data)
+                        if seg_type == "interim":
+                            await self._transcribe_interim_segment(pcm_data)
+                        else:
+                            await self._transcribe_segment(pcm_data)
                 finally:
                     self._is_transcribing = False
                     self.segment_queue.task_done()
@@ -820,6 +840,40 @@ class GroqWhisperSTT(STTEngine):
                     await self._notify_activity(is_active)
         except asyncio.CancelledError:
             pass
+
+    async def _transcribe_interim_segment(self, pcm_data: bytes):
+        """Transcribe a short interim segment for real-time display during speech."""
+        groq_key = self.context.groq_api_key or clean_api_key(os.getenv("GROQ_API_KEY", ""))
+        if not groq_key:
+            return
+
+        try:
+            wav_bytes = pcm_to_wav(pcm_data, sample_rate=16000, channels=1)
+            client = Groq(api_key=groq_key)
+
+            loop = asyncio.get_event_loop()
+            transcription = await loop.run_in_executor(
+                None,
+                lambda: client.audio.transcriptions.create(
+                    file=("audio.wav", wav_bytes),
+                    model="whisper-large-v3-turbo",
+                    prompt="Technical job interview question or conversation in English.",
+                    response_format="text",
+                    temperature=0.0,
+                    language="en",
+                ),
+            )
+
+            text = str(transcription).strip()
+            if text and len(text) > 1:
+                hallucinations = ["[blank_audio]", "(inaudible)", "thank you.", "thank you", "thankyou", "thanks", "thanks.", "ok", "okay", "ok.", "okay.", "bye", "bye bye", "goodbye", "hello", "hi", "yeah", "yes", "yep", "nope", "no", "um", "uh", "hmm", "right", "so", "well", "alright", "all right", "sure", "definitely", "absolutely", "indeed", "certainly", "of course", "probably", "maybe", "perhaps", "wait", "hold on", "let me see", "oh", "ah", "uh-huh", "mm-hmm"]
+                if text.lower() not in hallucinations:
+                    await self.websocket.send_json({
+                        "type": "transcript_interim",
+                        "text": text,
+                    })
+        except Exception as e:
+            logger.error(f"Groq Whisper interim transcription error: {e}")
 
     async def disconnect(self):
         if self._worker_task and not self._worker_task.done():
@@ -844,7 +898,7 @@ class GroqWhisperSTT(STTEngine):
         self._last_speech_active_sent = False
 
     async def _transcribe_segment(self, pcm_data: bytes):
-        if self.paused or len(pcm_data) < 12000:
+        if self.paused or len(pcm_data) < 8000:
             return
 
         groq_key = self.context.groq_api_key or clean_api_key(os.getenv("GROQ_API_KEY", ""))
