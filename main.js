@@ -192,51 +192,110 @@ function createStealthWindow() {
   });
 }
 
+function clearWin32TransparentStyle(win) {
+  if (process.platform !== 'win32' || !win) return;
+  try {
+    const koffi = require('koffi');
+    const user32 = koffi.load('user32.dll');
+    const is64 = process.arch === 'x64';
+    const GetWindowLong = is64
+      ? user32.func('int64 __stdcall GetWindowLongPtrW(uintptr_t hWnd, int32 nIndex)')
+      : user32.func('int32 __stdcall GetWindowLongW(uintptr_t hWnd, int32 nIndex)');
+    const SetWindowLong = is64
+      ? user32.func('int64 __stdcall SetWindowLongPtrW(uintptr_t hWnd, int32 nIndex, int64 dwNewLong)')
+      : user32.func('int32 __stdcall SetWindowLongW(uintptr_t hWnd, int32 nIndex, int32 dwNewLong)');
+
+    const buf = win.getNativeWindowHandle();
+    const hwnd = is64 ? buf.readBigUInt64LE(0) : buf.readUInt32LE(0);
+    const GWL_EXSTYLE = -20;
+    const WS_EX_TRANSPARENT = 0x20;
+    const currentStyle = Number(GetWindowLong(hwnd, GWL_EXSTYLE));
+    if (currentStyle & WS_EX_TRANSPARENT) {
+      SetWindowLong(hwnd, GWL_EXSTYLE, is64 ? BigInt(currentStyle & ~WS_EX_TRANSPARENT) : (currentStyle & ~WS_EX_TRANSPARENT));
+    }
+  } catch (err) {
+    console.warn('[PhantomCue] Could not clear WS_EX_TRANSPARENT:', err.message);
+  }
+}
+
+function applyClickThrough(enable) {
+  isClickThrough = Boolean(enable);
+  if (!mainWindow) return;
+  if (isClickThrough) {
+    mainWindow.setIgnoreMouseEvents(true, { forward: true });
+  } else {
+    mainWindow.setIgnoreMouseEvents(false, { forward: false });
+    clearWin32TransparentStyle(mainWindow);
+  }
+  mainWindow.webContents.send('status-update', { isClickThrough });
+  console.log(`[PhantomCue] Click-through mode: ${isClickThrough ? 'ON' : 'OFF'}`);
+}
+
+function safeRegisterShortcut(accelerator, handler) {
+  try {
+    const ok = globalShortcut.register(accelerator, handler);
+    if (!ok) {
+      console.warn(`[PhantomCue] ⚠️ Global shortcut "${accelerator}" could not be registered (reserved by OS or another app).`);
+    } else {
+      console.log(`[PhantomCue] Hotkey registered: ${accelerator}`);
+    }
+    return ok;
+  } catch (err) {
+    console.warn(`[PhantomCue] Error registering "${accelerator}":`, err.message);
+    return false;
+  }
+}
+
 function registerGlobalHotkeys() {
-  globalShortcut.register('Alt+Shift+H', () => {
+  safeRegisterShortcut('Alt+Shift+H', () => {
     if (!mainWindow) return;
     if (mainWindow.isVisible()) mainWindow.hide();
     else mainWindow.show();
   });
 
-  globalShortcut.register('Alt+Shift+C', () => {
-    if (!mainWindow) return;
-    isClickThrough = !isClickThrough;
-    mainWindow.setIgnoreMouseEvents(isClickThrough, { forward: true });
-    mainWindow.webContents.send('status-update', { isClickThrough });
-  });
+  // Toggle Click-Through (Pass) mode ON/OFF (Alt+Shift+C, Alt+Shift+P, and Ctrl+Shift+P)
+  const togglePass = () => applyClickThrough(!isClickThrough);
+  safeRegisterShortcut('Alt+Shift+C', togglePass);
+  safeRegisterShortcut('Alt+Shift+P', togglePass);
+  safeRegisterShortcut('CommandOrControl+Shift+P', togglePass);
 
-  globalShortcut.register('Alt+Shift+X', () => {
+  safeRegisterShortcut('Alt+Shift+X', () => {
     if (mainWindow) mainWindow.hide();
   });
 
-  globalShortcut.register('Alt+Shift+Up', () => {
+  safeRegisterShortcut('Alt+Shift+Up', () => {
     if (!mainWindow) return;
     currentOpacity = Math.min(1.0, currentOpacity + 0.05);
     mainWindow.setOpacity(currentOpacity);
     mainWindow.webContents.send('status-update', { opacity: currentOpacity });
   });
 
-  globalShortcut.register('Alt+Shift+Down', () => {
+  safeRegisterShortcut('Alt+Shift+Down', () => {
     if (!mainWindow) return;
     currentOpacity = Math.max(0.15, currentOpacity - 0.05);
     mainWindow.setOpacity(currentOpacity);
     mainWindow.webContents.send('status-update', { opacity: currentOpacity });
   });
 
-  // Alt+Shift+L: Resume listening for the next question after you finish answering
-  globalShortcut.register('Alt+Shift+L', () => {
+  // Alt+Shift+L: Resume listening if paused
+  safeRegisterShortcut('Alt+Shift+L', () => {
     if (!mainWindow) return;
     mainWindow.webContents.send('status-update', { resumeListening: true });
   });
+
+  // Force-submit current captured question to LLM:
+  // Register Alt+Shift+A (guaranteed on Windows) AND Shift+Super+A (Win+Shift+A if not OS-reserved)
+  const triggerSubmit = () => {
+    if (!mainWindow) return;
+    mainWindow.webContents.send('submit-current-question');
+  };
+  safeRegisterShortcut('Alt+Shift+A', triggerSubmit);
+  safeRegisterShortcut('Shift+Super+A', triggerSubmit);
 }
 
 function setupIPCHandlers() {
   ipcMain.on('set-click-through', (event, enable) => {
-    if (mainWindow) {
-      isClickThrough = enable;
-      mainWindow.setIgnoreMouseEvents(isClickThrough, { forward: true });
-    }
+    applyClickThrough(enable);
   });
 
   ipcMain.on('set-opacity', (event, val) => {

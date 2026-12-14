@@ -21,5 +21,12 @@ contextBridge.exposeInMainWorld('phantomCue', {
     const handler = (event, data) => callback(data);
     ipcRenderer.on('status-update', handler);
     return () => ipcRenderer.removeListener('status-update', handler);
+  },
+
+  // Submit current captured question via Shift+Windows+A
+  onSubmitCurrentQuestion: (callback) => {
+    const handler = () => callback();
+    ipcRenderer.on('submit-current-question', handler);
+    return () => ipcRenderer.removeListener('submit-current-question', handler);
   }
 });

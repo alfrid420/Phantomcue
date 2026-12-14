@@ -27,6 +27,13 @@ let chunksDroppedCount = 0;
 let isAnsweringPaused = false;
 let speechActive = false;
 
+// Word-by-word dynamic streaming state
+let pendingTokenBuffer = "";
+let wordQueue = [];
+let wordStreamTimer = null;
+let streamDonePending = false;
+let pendingModelUsed = "";
+
 // Backend API Base
 const API_BASE = "http://127.0.0.1:8000";
 const WS_BASE = "ws://127.0.0.1:8000/ws/copilot";
@@ -39,8 +46,6 @@ const viewSetup = document.getElementById("viewSetup");
 
 const btnStartCopilot = document.getElementById("btnStartCopilot");
 const btnStopCopilot = document.getElementById("btnStopCopilot");
-const btnListenNext = document.getElementById("btnListenNext");
-const btnPauseResume = document.getElementById("btnPauseResume");
 const btnSubmitQuestion = document.getElementById("btnSubmitQuestion");
 const btnClearCopilot = document.getElementById("btnClearCopilot");
 const liveIndicator = document.getElementById("liveIndicator");
@@ -99,7 +104,7 @@ class DownsamplerProcessor extends AudioWorkletProcessor {
     super();
     this.ratio = sampleRate / 16000;
     this.pcmBuffer = [];
-    this.CHUNK_SIZE = 4096;
+    this.CHUNK_SIZE = 2048;
   }
 
   process(inputs) {
@@ -161,20 +166,6 @@ document.addEventListener("DOMContentLoaded", async () => {
 
   updateEngineBadge();
   updateMicDropdownVisibility();
-
-  if (btnListenNext) {
-    btnListenNext.addEventListener("click", () => resumeForNextQuestion());
-  }
-
-  if (btnPauseResume) {
-    btnPauseResume.addEventListener("click", () => {
-      if (isAnsweringPaused) {
-        resumeForNextQuestion();
-      } else {
-        enterAnsweringPause();
-      }
-    });
-  }
 
   tabLive.addEventListener("click", () => switchTab("live"));
   tabSetup.addEventListener("click", () => switchTab("setup"));
@@ -597,54 +588,6 @@ function clearProcessingWatchdog() {
   }
 }
 
-function enterAnsweringPause() {
-  if (!isListening) return;
-  isAnsweringPaused = true;
-  speechActive = false;
-  if (autoSubmitTimer) {
-    clearTimeout(autoSubmitTimer);
-    autoSubmitTimer = null;
-  }
-  if (copilotSocket && copilotSocket.readyState === WebSocket.OPEN) {
-    copilotSocket.send(JSON.stringify({ type: "pause_stt" }));
-  }
-  if (btnListenNext) btnListenNext.style.display = "inline-flex";
-  if (btnPauseResume) {
-    btnPauseResume.style.display = "inline-flex";
-    btnPauseResume.textContent = "▶ Resume";
-    btnPauseResume.title = "Resume listening (Shift+Alt+P or Alt+Shift+L)";
-  }
-  liveIndicator.classList.remove("pulsing");
-  statusMessage.textContent = "🔇 Paused while you answer — Click '▶ Resume' or '▶ Listen Next' (or Alt+Shift+L) when done";
-}
-
-function resumeForNextQuestion() {
-  if (!isListening) return;
-  isAnsweringPaused = false;
-  speechActive = false;
-  currentQuestion = "";
-  hasLiveTranscript = false;
-  if (autoSubmitTimer) {
-    clearTimeout(autoSubmitTimer);
-    autoSubmitTimer = null;
-  }
-  if (copilotSocket && copilotSocket.readyState === WebSocket.OPEN) {
-    copilotSocket.send(JSON.stringify({ type: "resume_stt" }));
-  }
-  if (btnListenNext) btnListenNext.style.display = "none";
-  if (btnPauseResume) {
-    btnPauseResume.style.display = "none";
-    btnPauseResume.textContent = "⏸️ Pause";
-    btnPauseResume.title = "Pause listening (Shift+Alt+P)";
-  }
-  liveIndicator.classList.add("pulsing");
-  if (!isProcessing && liveQuestion) {
-    liveQuestion.textContent = "Listening for next question...";
-    liveQuestion.classList.remove("transcribing");
-  }
-  statusMessage.textContent = "🎙️ Listening for next interviewer question...";
-}
-
 function looksIncompleteQuestion(text) {
   const clean = text.trim();
   if (!clean) return true;
@@ -661,17 +604,88 @@ function looksIncompleteQuestion(text) {
   return trailingConnectors.has(lastWord);
 }
 
+function resetWordStreamState() {
+  if (wordStreamTimer) {
+    clearInterval(wordStreamTimer);
+    wordStreamTimer = null;
+  }
+  pendingTokenBuffer = "";
+  wordQueue = [];
+  streamDonePending = false;
+  pendingModelUsed = "";
+}
+
+function enqueueStreamingToken(token) {
+  pendingTokenBuffer += token;
+  const match = pendingTokenBuffer.match(/^([\s\S]*\s+)(\S*)$/);
+  if (match) {
+    const readyPart = match[1];
+    pendingTokenBuffer = match[2];
+    const words = readyPart.match(/\S+\s*|\s+/g);
+    if (words) {
+      wordQueue.push(...words);
+    }
+  }
+  startWordStreamLoop();
+}
+
+function finalizeWordStreamIfDrained() {
+  if (!streamDonePending || wordQueue.length > 0 || pendingTokenBuffer.length > 0) {
+    return false;
+  }
+  if (wordStreamTimer) {
+    clearInterval(wordStreamTimer);
+    wordStreamTimer = null;
+  }
+  liveAnswer.innerHTML = formatTeleprompter(currentAnswer);
+  if (pendingModelUsed && modelBadge) {
+    modelBadge.textContent = `Model: ${pendingModelUsed}`;
+  }
+  streamDonePending = false;
+  pendingModelUsed = "";
+  isProcessing = false;
+  clearProcessingWatchdog();
+  currentQuestion = "";
+  hasLiveTranscript = false;
+  if (liveQuestion) {
+    liveQuestion.textContent = "Listening for next question...";
+    liveQuestion.classList.remove("transcribing");
+  }
+  return true;
+}
+
+function startWordStreamLoop() {
+  if (wordStreamTimer) return;
+  wordStreamTimer = setInterval(() => {
+    if (wordQueue.length > 0) {
+      // Reveal 1 word at a time smoothly; catch up gracefully if a large burst is queued
+      const step = wordQueue.length > 35 ? 2 : 1;
+      for (let i = 0; i < step && wordQueue.length > 0; i++) {
+        currentAnswer += wordQueue.shift();
+      }
+      liveAnswer.innerHTML = formatTeleprompter(currentAnswer) + '<span class="blinking-cursor">▋</span>';
+      liveAnswer.scrollTop = liveAnswer.scrollHeight;
+    } else if (streamDonePending && pendingTokenBuffer.length > 0) {
+      wordQueue.push(pendingTokenBuffer);
+      pendingTokenBuffer = "";
+    } else {
+      finalizeWordStreamIfDrained();
+    }
+  }, 18);
+}
+
 function scheduleAutoSubmit() {
   if (autoSubmitTimer) {
     clearTimeout(autoSubmitTimer);
     autoSubmitTimer = null;
   }
+  if (speechActive || isProcessing || !hasLiveTranscript) return;
   const text = currentQuestion.trim();
   if (text.length <= 4) return;
 
-  const waitMs = looksIncompleteQuestion(text) ? 3000 : 1500;
+  const waitMs = looksIncompleteQuestion(text) ? 1100 : 350;
   autoSubmitTimer = setTimeout(() => {
-    if (!isProcessing && !isAnsweringPaused && hasLiveTranscript && currentQuestion.trim().length > 4) {
+    if (!speechActive && !isProcessing && hasLiveTranscript && currentQuestion.trim().length > 4) {
       submitQuestion(currentQuestion);
     }
   }, waitMs);
@@ -696,40 +710,40 @@ function handleWebSocketMessage(data) {
           clearTimeout(autoSubmitTimer);
           autoSubmitTimer = null;
         }
+        if (!isProcessing && liveQuestion) {
+          liveQuestion.classList.add("transcribing");
+          if (!hasLiveTranscript) {
+            liveQuestion.textContent = "Listening to question...";
+          }
+        }
       } else {
-        // Speech stopped — trigger auto-submit after a short delay
-        if (!isProcessing && !isAnsweringPaused && hasLiveTranscript && currentQuestion.trim().length > 4) {
-          autoSubmitTimer = setTimeout(() => {
-            if (!isProcessing && !isAnsweringPaused && hasLiveTranscript && currentQuestion.trim().length > 4) {
-              submitQuestion(currentQuestion);
-            }
-          }, 1000);
+        if (!isProcessing && liveQuestion) {
+          liveQuestion.classList.remove("transcribing");
         }
-      }
-      if (!isProcessing && !isAnsweringPaused && liveQuestion) {
-        liveQuestion.classList.add("transcribing");
-        if (!hasLiveTranscript) {
-          liveQuestion.textContent = "Listening to question...";
+        if (hasLiveTranscript && !isProcessing) {
+          scheduleAutoSubmit();
         }
-      } else if (hasLiveTranscript && !isProcessing && !isAnsweringPaused) {
-        scheduleAutoSubmit();
       }
       break;
 
     case "transcript_interim":
-      currentQuestion = data.text;
-      hasLiveTranscript = true;
-      liveQuestion.textContent = data.text;
-      liveQuestion.classList.add("transcribing");
+      if (!isProcessing) {
+        currentQuestion = data.text;
+        hasLiveTranscript = true;
+        liveQuestion.textContent = data.text;
+        liveQuestion.classList.add("transcribing");
+      }
       break;
 
     case "transcript_final":
-      currentQuestion = data.text;
-      hasLiveTranscript = true;
-      liveQuestion.textContent = data.text;
-      liveQuestion.classList.remove("transcribing");
-      if (!isProcessing && !isAnsweringPaused && !speechActive) {
-        scheduleAutoSubmit();
+      if (!isProcessing) {
+        currentQuestion = data.text;
+        hasLiveTranscript = true;
+        liveQuestion.textContent = data.text;
+        liveQuestion.classList.remove("transcribing");
+        if (!speechActive) {
+          scheduleAutoSubmit();
+        }
       }
       break;
 
@@ -738,20 +752,18 @@ function handleWebSocketMessage(data) {
         clearTimeout(autoSubmitTimer);
         autoSubmitTimer = null;
       }
+      resetWordStreamState();
       currentAnswer = "";
       liveAnswer.innerHTML = '<span class="cursor">● Generating natural answer...</span>';
       isProcessing = true;
       clearProcessingWatchdog();
       processingWatchdog = setTimeout(() => {
+        resetWordStreamState();
         isProcessing = false;
       }, 25000);
 
       currentQuestion = "";
       hasLiveTranscript = false;
-      if (copilotSocket && copilotSocket.readyState === WebSocket.OPEN) {
-        copilotSocket.send(JSON.stringify({ type: "reset_transcript" }));
-      }
-      enterAnsweringPause();
       if (liveQuestion) {
         liveQuestion.textContent = data.question || "Answering...";
         liveQuestion.classList.remove("transcribing");
@@ -759,43 +771,40 @@ function handleWebSocketMessage(data) {
       break;
 
     case "answer_chunk":
-      currentAnswer += data.token;
-      liveAnswer.innerHTML = formatTeleprompter(currentAnswer) + '<span class="blinking-cursor">▋</span>';
-      liveAnswer.scrollTop = liveAnswer.scrollHeight;
+      enqueueStreamingToken(data.token);
       break;
 
     case "answer_done":
-      liveAnswer.innerHTML = formatTeleprompter(currentAnswer);
-      if (data.model_used && modelBadge) {
-        modelBadge.textContent = `Model: ${data.model_used}`;
+      if (pendingTokenBuffer.length > 0) {
+        const trailing = pendingTokenBuffer.match(/\S+\s*|\s+/g);
+        if (trailing) wordQueue.push(...trailing);
+        pendingTokenBuffer = "";
       }
-      isProcessing = false;
-      clearProcessingWatchdog();
-      currentQuestion = "";
-      hasLiveTranscript = false;
-      if (liveQuestion) {
-        liveQuestion.textContent = isAnsweringPaused
-          ? "Paused while you answer — click '▶ Listen Next' (or Alt+Shift+L) for next question"
-          : "Listening for next question...";
-        liveQuestion.classList.remove("transcribing");
+      if (!currentAnswer && wordQueue.length === 0 && data.full_answer) {
+        const words = data.full_answer.match(/\S+\s*|\s+/g);
+        if (words) wordQueue.push(...words);
+      }
+      streamDonePending = true;
+      pendingModelUsed = data.model_used || "";
+      if (!finalizeWordStreamIfDrained()) {
+        startWordStreamLoop();
       }
       break;
 
     case "error":
+      resetWordStreamState();
       isProcessing = false;
       clearProcessingWatchdog();
       liveAnswer.innerHTML = `<div class="error-banner" style="color: #f87171; background: rgba(239, 68, 68, 0.12); padding: 6px; border-radius: 4px;">${data.message}</div>`;
       break;
 
     case "cleared":
+      resetWordStreamState();
       isProcessing = false;
       clearProcessingWatchdog();
       currentQuestion = "";
       hasLiveTranscript = false;
       currentAnswer = "";
-      if (isAnsweringPaused && isListening) {
-        resumeForNextQuestion();
-      }
       liveQuestion.textContent = "Listening for interviewer audio...";
       liveAnswer.innerHTML = '<span class="placeholder">Your tailored, natural spoken answer will stream here live...</span>';
       break;
@@ -961,13 +970,9 @@ async function startAudioCapture() {
     });
 
     chunksSentCount = 0;
+    chunksDroppedCount = 0;
     isListening = true;
-
-    if (btnPauseResume) {
-      btnPauseResume.style.display = "inline-flex";
-      btnPauseResume.textContent = "⏸️ Pause";
-      btnPauseResume.title = "Pause listening (Shift+Alt+P)";
-    }
+    isAnsweringPaused = false;
 
     const sendPcmBuffer = (buf) => {
       if (isListening && !isAnsweringPaused && copilotSocket && copilotSocket.readyState === WebSocket.OPEN) {
@@ -975,11 +980,6 @@ async function startAudioCapture() {
         chunksSentCount += 1;
         if (chunksSentCount === 1 || chunksSentCount % 50 === 0) {
           console.log(`[PhantomCue] Streaming PCM (${chunksSentCount} chunks sent, ${buf.byteLength} bytes)`);
-        }
-      } else {
-        chunksDroppedCount += 1;
-        if (chunksDroppedCount % 50 === 1) {
-          console.warn(`[PhantomCue] Dropped ${chunksDroppedCount} PCM chunks - socket not ready or paused`);
         }
       }
     };
@@ -1047,11 +1047,6 @@ function startVUMeter() {
       if (meterFill) meterFill.style.width = "0%";
       return;
     }
-    if (isAnsweringPaused) {
-      if (meterFill) meterFill.style.width = "0%";
-      animFrameId = requestAnimationFrame(drawMeter);
-      return;
-    }
     analyserNode.getByteTimeDomainData(timeData);
     let peak = 0;
     for (let i = 0; i < timeData.length; i++) {
@@ -1090,10 +1085,7 @@ function stopAudioCapture(keepUiReady = false) {
     audioContext = null;
   }
   isListening = false;
-  isAnsweringPaused = false;
   speechActive = false;
-  if (btnListenNext) btnListenNext.style.display = "none";
-  if (btnPauseResume) btnPauseResume.style.display = "none";
   if (!keepUiReady && copilotSocket && copilotSocket.readyState === WebSocket.OPEN) {
     copilotSocket.send(JSON.stringify({ type: "clear" }));
   }
@@ -1150,35 +1142,41 @@ document.addEventListener("keydown", (e) => {
       submitQuestion(target.text);
       if (target.fromManual) manualQuestionInput.value = "";
     }
-  } else if (e.altKey && e.shiftKey && e.code === "KeyL" && isAnsweringPaused) {
-    e.preventDefault();
-    resumeForNextQuestion();
-  } else if (e.shiftKey && e.altKey && e.code === "KeyP") {
-    e.preventDefault();
-    if (isAnsweringPaused) {
-      resumeForNextQuestion();
-    } else if (isListening) {
-      enterAnsweringPause();
-    }
   }
 });
 
 function submitQuestion(questionText) {
+  const cleanQ = questionText.trim();
+  if (!cleanQ) return;
+
   if (autoSubmitTimer) {
     clearTimeout(autoSubmitTimer);
     autoSubmitTimer = null;
   }
-  currentQuestion = questionText;
-  liveQuestion.textContent = questionText;
+  resetWordStreamState();
+  isProcessing = true;
+  clearProcessingWatchdog();
+  processingWatchdog = setTimeout(() => {
+    resetWordStreamState();
+    isProcessing = false;
+  }, 25000);
+
+  // Immediately clear live transcript state so the previous question cannot merge with the next one
+  currentQuestion = "";
+  hasLiveTranscript = false;
+  currentAnswer = "";
+
+  liveQuestion.textContent = cleanQ;
   liveQuestion.classList.remove("transcribing");
+  liveAnswer.innerHTML = '<span class="cursor">● Generating natural answer...</span>';
+
   if (copilotSocket && copilotSocket.readyState === WebSocket.OPEN) {
     copilotSocket.send(JSON.stringify({
       type: "trigger_answer",
-      question: questionText,
+      question: cleanQ,
       tone: currentTone
     }));
   }
-  liveAnswer.innerHTML = '<span class="cursor">● Generating natural answer...</span>';
 }
 
 btnClearCopilot.addEventListener("click", () => {
@@ -1186,6 +1184,7 @@ btnClearCopilot.addEventListener("click", () => {
     clearTimeout(autoSubmitTimer);
     autoSubmitTimer = null;
   }
+  resetWordStreamState();
   currentQuestion = "";
   hasLiveTranscript = false;
   currentAnswer = "";
@@ -1211,38 +1210,33 @@ document.getElementById("btnHide").addEventListener("click", () => {
 });
 
 let isClickThru = false;
-document.getElementById("btnClickThrough").addEventListener("click", () => {
-  isClickThru = !isClickThru;
+function updateClickThroughUI(enabled) {
+  isClickThru = Boolean(enabled);
   const btn = document.getElementById("btnClickThrough");
-  if (window.phantomCue && window.phantomCue.setClickThrough(isClickThru)) {
-    if (isClickThru) {
-      btn.classList.add("click-through-active");
-      btn.textContent = "🖱️ Pass: ON";
-      btn.title = "Click-through ON — use Alt+Shift+C to turn off";
-    } else {
-      btn.classList.remove("click-through-active");
-      btn.textContent = "🖱️ Pass";
-      btn.title = "Toggle Click-Through (Alt+Shift+C)";
-    }
+  if (!btn) return;
+  if (isClickThru) {
+    btn.classList.add("click-through-active");
+    btn.textContent = "🖱️ Pass: ON";
+    btn.title = "Click-through ON — press Alt+Shift+C (or Alt+Shift+P) to turn OFF";
+  } else {
+    btn.classList.remove("click-through-active");
+    btn.textContent = "🖱️ Pass";
+    btn.title = "Toggle Click-Through (Alt+Shift+C / Alt+Shift+P)";
+  }
+}
+
+document.getElementById("btnClickThrough").addEventListener("click", () => {
+  const nextState = !isClickThru;
+  updateClickThroughUI(nextState);
+  if (window.phantomCue && window.phantomCue.setClickThrough) {
+    window.phantomCue.setClickThrough(nextState);
   }
 });
 
 if (window.phantomCue && window.phantomCue.onStatusUpdate) {
   window.phantomCue.onStatusUpdate((data) => {
     if (data.isClickThrough !== undefined) {
-      isClickThru = data.isClickThrough;
-      const btn = document.getElementById("btnClickThrough");
-      if (btn) {
-        if (isClickThru) {
-          btn.classList.add("click-through-active");
-          btn.textContent = "🖱️ Pass: ON";
-          btn.title = "Click-through ON — use Alt+Shift+C to turn off";
-        } else {
-          btn.classList.remove("click-through-active");
-          btn.textContent = "🖱️ Pass";
-          btn.title = "Toggle Click-Through (Alt+Shift+C)";
-        }
-      }
+      updateClickThroughUI(data.isClickThrough);
     }
     if (data.opacity !== undefined && opacitySlider && opacityValue) {
       const pct = Math.round(data.opacity * 100);
@@ -1250,8 +1244,15 @@ if (window.phantomCue && window.phantomCue.onStatusUpdate) {
       opacityValue.textContent = pct + "%";
       localStorage.setItem("phantom_opacity", String(pct));
     }
-    if (data.resumeListening) {
-      resumeForNextQuestion();
+  });
+}
+
+if (window.phantomCue && window.phantomCue.onSubmitCurrentQuestion) {
+  window.phantomCue.onSubmitCurrentQuestion(() => {
+    const target = getActiveQuestionToAnswer();
+    if (target) {
+      submitQuestion(target.text);
+      if (target.fromManual) manualQuestionInput.value = "";
     }
   });
 }

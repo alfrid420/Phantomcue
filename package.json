@@ -31,17 +31,22 @@
     "appId": "com.phantomcue.app",
     "productName": "PhantomCue",
     "directories": {
-      "output": "dist",
-      "app": "."
+      "output": "dist"
     },
     "files": [
       "main.js",
       "renderer.js",
       "preload.js",
+      "audio-processor.js",
       "index.html",
       "styles.css",
-      "backend/dist/phantomcue-backend.exe",
-      "node_modules/**/*"
+      "package.json",
+      "node_modules/**/*",
+      "!**/*.env",
+      "!backend/**/*"
+    ],
+    "asarUnpack": [
+      "**/node_modules/koffi/**"
     ],
     "extraResources": [
       {
@@ -50,7 +55,24 @@
       }
     ],
     "win": {
-      "target": "dir"
+      "signAndEditExecutable": false,
+      "target": [
+        {
+          "target": "nsis",
+          "arch": [
+            "x64"
+          ]
+        }
+      ],
+      "artifactName": "PhantomCue-Setup-${version}.exe"
+    },
+    "nsis": {
+      "oneClick": false,
+      "allowToChangeInstallationDirectory": true,
+      "createDesktopShortcut": true,
+      "createStartMenuShortcut": true,
+      "shortcutName": "PhantomCue",
+      "runAfterFinish": true
     }
   }
 }
