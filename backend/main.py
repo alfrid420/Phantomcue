@@ -193,6 +193,8 @@ class CopilotContext:
         self.additional_info: str = ""
         self.groq_api_key: str = clean_api_key(os.getenv("GROQ_API_KEY", ""))
         self.groq_api_keys: List[str] = []
+        self.whisper_api_keys: List[str] = []
+        self.llm_api_keys: List[str] = []
         self.deepgram_api_key: str = clean_api_key(os.getenv("DEEPGRAM_API_KEY", ""))
         self.stt_engine: str = "groq"
         self.groq_model: str = "auto"
@@ -204,15 +206,33 @@ class CopilotContext:
         self.active_llm_key_idx: int = 0
         self._load_state()
 
-    def get_groq_key_pool(self) -> List[str]:
-        """Returns deduplicated ordered list of configured Groq API keys (Key 1..5)."""
+    def _dedupe_keys(self, candidates: List[str]) -> List[str]:
         pool: List[str] = []
-        candidates = [self.groq_api_key, *self.groq_api_keys, clean_api_key(os.getenv("GROQ_API_KEY", ""))]
         for raw in candidates:
             k = clean_api_key(raw)
             if k and k not in pool:
                 pool.append(k)
         return pool
+
+    def get_groq_key_pool(self) -> List[str]:
+        """Returns deduplicated ordered list of all configured Groq API keys."""
+        return self._dedupe_keys([
+            *self.whisper_api_keys,
+            *self.llm_api_keys,
+            self.groq_api_key,
+            *self.groq_api_keys,
+            clean_api_key(os.getenv("GROQ_API_KEY", "")),
+        ])
+
+    def get_whisper_key_pool(self) -> List[str]:
+        """Returns dedicated Whisper Groq keys, falling back to general Groq keys if empty."""
+        dedicated = self._dedupe_keys(self.whisper_api_keys)
+        return dedicated if dedicated else self.get_groq_key_pool()
+
+    def get_llm_key_pool(self) -> List[str]:
+        """Returns dedicated LLM Groq keys, falling back to general Groq keys if empty."""
+        dedicated = self._dedupe_keys(self.llm_api_keys)
+        return dedicated if dedicated else self.get_groq_key_pool()
 
     def _load_state(self):
         if not os.path.exists(STATE_FILE):
@@ -236,6 +256,12 @@ class CopilotContext:
             saved_keys = data.get("groq_api_keys") or []
             if isinstance(saved_keys, list):
                 self.groq_api_keys = [clean_api_key(k) for k in saved_keys if clean_api_key(k)]
+            saved_whisper_keys = data.get("whisper_api_keys") or []
+            if isinstance(saved_whisper_keys, list):
+                self.whisper_api_keys = [clean_api_key(k) for k in saved_whisper_keys if clean_api_key(k)]
+            saved_llm_keys = data.get("llm_api_keys") or []
+            if isinstance(saved_llm_keys, list):
+                self.llm_api_keys = [clean_api_key(k) for k in saved_llm_keys if clean_api_key(k)]
             if not self.deepgram_api_key and data.get("deepgram_api_key"):
                 self.deepgram_api_key = clean_api_key(data.get("deepgram_api_key"))
             self.stt_engine = data.get("stt_engine", "groq") or "groq"
@@ -257,6 +283,8 @@ class CopilotContext:
                 "additional_info": self.additional_info,
                 "groq_api_key": self.groq_api_key,
                 "groq_api_keys": self.groq_api_keys,
+                "whisper_api_keys": self.whisper_api_keys,
+                "llm_api_keys": self.llm_api_keys,
                 "deepgram_api_key": self.deepgram_api_key,
                 "stt_engine": self.stt_engine,
                 "groq_model": self.groq_model,
@@ -278,6 +306,8 @@ class ContextUpdate(BaseModel):
     additional_info: Optional[str] = None
     groq_api_key: Optional[str] = None
     groq_api_keys: Optional[List[str]] = None
+    whisper_api_keys: Optional[List[str]] = None
+    llm_api_keys: Optional[List[str]] = None
     deepgram_api_key: Optional[str] = None
     stt_engine: Optional[str] = None
     groq_model: Optional[str] = None
@@ -296,6 +326,8 @@ async def get_status():
         "has_job_description": bool(context.job_description),
         "has_groq_key": bool(context.get_groq_key_pool()),
         "groq_keys_count": len(context.get_groq_key_pool()),
+        "whisper_keys_count": len(context.get_whisper_key_pool()),
+        "llm_keys_count": len(context.get_llm_key_pool()),
         "has_deepgram_key": bool(context.deepgram_api_key),
         "stt_engine": context.stt_engine,
         "model": context.groq_model,
@@ -414,6 +446,16 @@ async def update_context(data: ContextUpdate):
         context.groq_api_keys = cleaned_pool
         if cleaned_pool and not context.groq_api_key:
             context.groq_api_key = cleaned_pool[0]
+    if data.whisper_api_keys is not None:
+        cleaned_whisper = [clean_api_key(k) for k in data.whisper_api_keys if clean_api_key(k)]
+        context.whisper_api_keys = cleaned_whisper
+        if cleaned_whisper and not context.groq_api_key:
+            context.groq_api_key = cleaned_whisper[0]
+    if data.llm_api_keys is not None:
+        cleaned_llm = [clean_api_key(k) for k in data.llm_api_keys if clean_api_key(k)]
+        context.llm_api_keys = cleaned_llm
+        if cleaned_llm and not context.groq_api_key:
+            context.groq_api_key = cleaned_llm[0]
     if data.deepgram_api_key is not None:
         context.deepgram_api_key = clean_api_key(data.deepgram_api_key)
     if data.stt_engine is not None:
@@ -625,9 +667,9 @@ async def stream_groq_answer(question: str, tone: str = "standard", websocket: O
             })
         return ""
 
-    key_pool = context.get_groq_key_pool()
+    key_pool = context.get_llm_key_pool()
     if not key_pool:
-        err_msg = "⚠️ Groq API key is missing! Open Resume & Setup, enter your Groq key, and click Save."
+        err_msg = "⚠️ Groq LLM API key is missing! Open Resume & Setup, enter your Groq LLM key, and click Save."
         if websocket:
             await websocket.send_json({"type": "error", "message": err_msg})
         return err_msg
@@ -745,7 +787,7 @@ class VADSegmenter:
         self.hangover_frames = max(1, int(550 / self.frame_ms))    # 550ms pause finalizes phrase cleanly
         self.max_segment_frames = max(1, int(4500 / self.frame_ms)) # 4.5s max chunk (1 Whisper call per phrase)
         self.min_segment_frames = max(1, int(360 / self.frame_ms))  # 360ms speech minimum
-        self.base_threshold = 85.0
+        self.base_threshold = 50.0
         self.frames_in_segment = 0
         self.speech_frames = 0
         self.consecutive_speech_frames = 0
@@ -876,11 +918,10 @@ class GroqWhisperSTT(STTEngine):
         if self._worker_task is None or self._worker_task.done():
             self._worker_task = asyncio.create_task(self._transcription_worker())
 
-        groq_key = self.context.groq_api_key or clean_api_key(os.getenv("GROQ_API_KEY", ""))
-        if not groq_key:
+        if not self.context.get_whisper_key_pool():
             await self.websocket.send_json({
                 "type": "status",
-                "message": "⚠️ Groq API key missing! Open 'Resume & Setup' to enter your Groq key."
+                "message": "⚠️ Groq Whisper key missing! Open 'Resume & Setup' to enter your Whisper key."
             })
             return
 
@@ -973,12 +1014,12 @@ class GroqWhisperSTT(STTEngine):
         if self.paused or epoch != self._utterance_epoch or len(pcm_data) < 6000:
             return
 
-        key_pool = self.context.get_groq_key_pool()
+        key_pool = self.context.get_whisper_key_pool()
         if not key_pool:
-            logger.warning("Skipping Whisper transcription because no GROQ_API_KEY is set.")
+            logger.warning("Skipping Whisper transcription because no Whisper GROQ_API_KEY is set.")
             await self.websocket.send_json({
                 "type": "status",
-                "message": "⚠️ Cannot transcribe: Groq API key not set in Resume & Setup."
+                "message": "⚠️ Cannot transcribe: Groq Whisper key not set in Resume & Setup."
             })
             return
 

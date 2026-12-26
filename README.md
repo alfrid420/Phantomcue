@@ -25,7 +25,7 @@ PhantomCue uses **Groq** for **both** listening to voice (**Groq Whisper**) and 
 5. **Copy the key** (it starts with `gsk_...`) and save it somewhere safe.
 
 > **Tip (Avoid Rate Limits):**  
-> Free Groq keys have a per-minute limit for Whisper voice transcription. You can create **2 to 5 free Groq keys** (or keys from extra accounts) and paste them into **Backup Keys #2–#5** in PhantomCue. If Key #1 hits its limit, PhantomCue automatically switches to Key #2, #3, #4, or #5 with zero interruption!
+> Free Groq keys have a per-minute limit for Whisper voice transcription and LLM answers. You can create **2 free Groq accounts** (or keys from separate accounts) and paste them into **Groq Whisper Key #1 & #2** and **Groq LLM Key #1 & #2** in PhantomCue. If Key #1 hits its limit, PhantomCue automatically rotates to Key #2 with zero interruption! (Note: keys from the *same* Groq account share one limit, so use separate accounts for extra quota.)
 
 ### (Optional) Deepgram API Key
 If you prefer Deepgram for speech-to-text instead of Groq Whisper:
@@ -38,7 +38,7 @@ If you prefer Deepgram for speech-to-text instead of Groq Whisper:
 ## Step 3: Set Up PhantomCue
 
 1. Open **PhantomCue** and click the **Resume & Setup** tab.
-2. Paste your **`gsk_...`** key into **Groq API Key #1** (and optional backup keys into **#2–#5**).
+2. Paste your **`gsk_...`** keys into **Groq Whisper Key #1 / #2** (for voice listening) and **Groq LLM Key #1 / #2** (for answer generation). If you only have one key, paste it into both #1 boxes.
 3. Click **Browse Resume** to upload your Resume (`.pdf` or `.txt`).
 4. Paste the **Job Description** for the role you are interviewing for.
 5. Click **Save & Activate Copilot**.

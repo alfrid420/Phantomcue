@@ -88,11 +88,10 @@ const resumeFileInput = document.getElementById("resumeFileInput");
 const btnBrowseResume = document.getElementById("btnBrowseResume");
 const resumeStatus = document.getElementById("resumeStatus");
 const jobDescriptionInput = document.getElementById("jobDescriptionInput");
-const groqKeyInput = document.getElementById("groqKeyInput");
-const groqKeyInput2 = document.getElementById("groqKeyInput2");
-const groqKeyInput3 = document.getElementById("groqKeyInput3");
-const groqKeyInput4 = document.getElementById("groqKeyInput4");
-const groqKeyInput5 = document.getElementById("groqKeyInput5");
+const whisperKeyInput1 = document.getElementById("whisperKeyInput1");
+const whisperKeyInput2 = document.getElementById("whisperKeyInput2");
+const llmKeyInput1 = document.getElementById("llmKeyInput1");
+const llmKeyInput2 = document.getElementById("llmKeyInput2");
 const deepgramKeyInput = document.getElementById("deepgramKeyInput");
 const targetRoleInput = document.getElementById("targetRoleInput");
 const additionalInfoInput = document.getElementById("additionalInfoInput");
@@ -151,11 +150,16 @@ registerProcessor('downsampler-processor', DownsamplerProcessor);
 // Initialization & Local Storage Sync
 // -------------------------------------------------------------
 document.addEventListener("DOMContentLoaded", async () => {
-  if (localStorage.getItem("phantom_groq_key")) groqKeyInput.value = localStorage.getItem("phantom_groq_key");
-  if (localStorage.getItem("phantom_groq_key_2") && groqKeyInput2) groqKeyInput2.value = localStorage.getItem("phantom_groq_key_2");
-  if (localStorage.getItem("phantom_groq_key_3") && groqKeyInput3) groqKeyInput3.value = localStorage.getItem("phantom_groq_key_3");
-  if (localStorage.getItem("phantom_groq_key_4") && groqKeyInput4) groqKeyInput4.value = localStorage.getItem("phantom_groq_key_4");
-  if (localStorage.getItem("phantom_groq_key_5") && groqKeyInput5) groqKeyInput5.value = localStorage.getItem("phantom_groq_key_5");
+  const legacyKey1 = localStorage.getItem("phantom_groq_key") || "";
+  const legacyKey2 = localStorage.getItem("phantom_groq_key_2") || "";
+  const w1 = localStorage.getItem("phantom_whisper_key_1") || legacyKey1;
+  const w2 = localStorage.getItem("phantom_whisper_key_2") || legacyKey2;
+  const l1 = localStorage.getItem("phantom_llm_key_1") || legacyKey1;
+  const l2 = localStorage.getItem("phantom_llm_key_2") || "";
+  if (w1 && whisperKeyInput1) whisperKeyInput1.value = w1;
+  if (w2 && whisperKeyInput2) whisperKeyInput2.value = w2;
+  if (l1 && llmKeyInput1) llmKeyInput1.value = l1;
+  if (l2 && llmKeyInput2) llmKeyInput2.value = l2;
   if (localStorage.getItem("phantom_deepgram_key")) deepgramKeyInput.value = localStorage.getItem("phantom_deepgram_key");
   if (localStorage.getItem("phantom_job_desc")) jobDescriptionInput.value = localStorage.getItem("phantom_job_desc");
   if (localStorage.getItem("phantom_target_role")) targetRoleInput.value = localStorage.getItem("phantom_target_role");
@@ -273,14 +277,18 @@ async function enumerateMicrophones() {
 async function syncSavedContextToBackend() {
   if (backendSynced) return;
   const payload = {};
-  const groqKey = localStorage.getItem("phantom_groq_key");
-  const groqKeys = [
-    groqKey,
-    localStorage.getItem("phantom_groq_key_2"),
-    localStorage.getItem("phantom_groq_key_3"),
-    localStorage.getItem("phantom_groq_key_4"),
-    localStorage.getItem("phantom_groq_key_5")
+  const legacyKey1 = localStorage.getItem("phantom_groq_key") || "";
+  const legacyKey2 = localStorage.getItem("phantom_groq_key_2") || "";
+  const whisperKeys = [
+    localStorage.getItem("phantom_whisper_key_1") || legacyKey1,
+    localStorage.getItem("phantom_whisper_key_2") || legacyKey2
   ].map(k => (k || "").trim()).filter(Boolean);
+  const llmKeys = [
+    localStorage.getItem("phantom_llm_key_1") || legacyKey1,
+    localStorage.getItem("phantom_llm_key_2") || ""
+  ].map(k => (k || "").trim()).filter(Boolean);
+  const groqKeys = [...new Set([...whisperKeys, ...llmKeys])];
+  const groqKey = groqKeys[0] || "";
   const deepgramKey = localStorage.getItem("phantom_deepgram_key");
   const jdText = localStorage.getItem("phantom_job_desc");
   const targetRole = localStorage.getItem("phantom_target_role");
@@ -290,6 +298,8 @@ async function syncSavedContextToBackend() {
 
   if (groqKey) payload.groq_api_key = groqKey;
   if (groqKeys.length > 0) payload.groq_api_keys = groqKeys;
+  if (whisperKeys.length > 0) payload.whisper_api_keys = whisperKeys;
+  if (llmKeys.length > 0) payload.llm_api_keys = llmKeys;
   if (deepgramKey) payload.deepgram_api_key = deepgramKey;
   if (jdText) payload.job_description = jdText;
   if (targetRole) payload.target_role = targetRole;
@@ -464,12 +474,14 @@ async function sendResumeFormData(formData, fileName) {
 }
 
 btnSaveSetup.addEventListener("click", async () => {
-  const groqKey = groqKeyInput.value.trim();
-  const groqKey2 = groqKeyInput2 ? groqKeyInput2.value.trim() : "";
-  const groqKey3 = groqKeyInput3 ? groqKeyInput3.value.trim() : "";
-  const groqKey4 = groqKeyInput4 ? groqKeyInput4.value.trim() : "";
-  const groqKey5 = groqKeyInput5 ? groqKeyInput5.value.trim() : "";
-  const groqKeys = [groqKey, groqKey2, groqKey3, groqKey4, groqKey5].filter(Boolean);
+  const whisperKey1 = whisperKeyInput1 ? whisperKeyInput1.value.trim() : "";
+  const whisperKey2 = whisperKeyInput2 ? whisperKeyInput2.value.trim() : "";
+  const llmKey1 = llmKeyInput1 ? llmKeyInput1.value.trim() : "";
+  const llmKey2 = llmKeyInput2 ? llmKeyInput2.value.trim() : "";
+  const whisperKeys = [whisperKey1, whisperKey2].filter(Boolean);
+  const llmKeys = [llmKey1, llmKey2].filter(Boolean);
+  const groqKeys = [...new Set([...whisperKeys, ...llmKeys])];
+  const groqKey = groqKeys[0] || "";
   const deepgramKey = deepgramKeyInput.value.trim();
   const jdText = jobDescriptionInput.value.trim();
   const targetRole = targetRoleInput.value.trim();
@@ -478,11 +490,11 @@ btnSaveSetup.addEventListener("click", async () => {
   const selectedEngine = radioEngineDeepgram && radioEngineDeepgram.checked ? "deepgram" : "groq";
 
   currentEngine = selectedEngine;
+  localStorage.setItem("phantom_whisper_key_1", whisperKey1);
+  localStorage.setItem("phantom_whisper_key_2", whisperKey2);
+  localStorage.setItem("phantom_llm_key_1", llmKey1);
+  localStorage.setItem("phantom_llm_key_2", llmKey2);
   localStorage.setItem("phantom_groq_key", groqKey);
-  localStorage.setItem("phantom_groq_key_2", groqKey2);
-  localStorage.setItem("phantom_groq_key_3", groqKey3);
-  localStorage.setItem("phantom_groq_key_4", groqKey4);
-  localStorage.setItem("phantom_groq_key_5", groqKey5);
   localStorage.setItem("phantom_deepgram_key", deepgramKey);
   localStorage.setItem("phantom_job_desc", jdText);
   localStorage.setItem("phantom_target_role", targetRole);
@@ -493,7 +505,7 @@ btnSaveSetup.addEventListener("click", async () => {
   updateEngineBadge();
 
   try {
-    // First, validate the Groq API key if provided
+    // First, validate a Groq API key if provided
     if (groqKey) {
       const keyTest = await fetch(`${API_BASE}/api/test-groq-key`, {
         method: "POST",
@@ -518,6 +530,8 @@ btnSaveSetup.addEventListener("click", async () => {
         additional_info: additionalInfo,
         groq_api_key: groqKey,
         groq_api_keys: groqKeys,
+        whisper_api_keys: whisperKeys,
+        llm_api_keys: llmKeys,
         deepgram_api_key: deepgramKey,
         stt_engine: selectedEngine,
         groq_model: chosenModel

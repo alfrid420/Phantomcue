@@ -131,27 +131,27 @@
           </div>
         </div>
 
-        <!-- API Keys (Right at top for easy access) -->
+        <!-- API Keys: 2 Whisper + 2 LLM (Auto-rotate on 429 limit) -->
         <div class="setup-group" style="display: grid; grid-template-columns: 1fr 1fr; gap: 8px;">
           <div>
-            <label class="setup-label">Groq API Key #1 (Primary LLM + Whisper)</label>
-            <input type="password" class="input-field" id="groqKeyInput" placeholder="gsk_..." style="width: 100%;">
+            <label class="setup-label">Groq Whisper Keys (Speech-to-Text, auto-rotate)</label>
+            <div style="display: flex; flex-direction: column; gap: 6px;">
+              <input type="password" class="input-field" id="whisperKeyInput1" placeholder="Groq Whisper Key #1 (gsk_...)" style="width: 100%;">
+              <input type="password" class="input-field" id="whisperKeyInput2" placeholder="Groq Whisper Key #2 (gsk_...)" style="width: 100%;">
+            </div>
           </div>
           <div>
-            <label class="setup-label">Deepgram Key (Optional)</label>
-            <input type="password" class="input-field" id="deepgramKeyInput" placeholder="Optional..." style="width: 100%;">
+            <label class="setup-label">Groq LLM Keys (Answer Generation, auto-rotate)</label>
+            <div style="display: flex; flex-direction: column; gap: 6px;">
+              <input type="password" class="input-field" id="llmKeyInput1" placeholder="Groq LLM Key #1 (gsk_...)" style="width: 100%;">
+              <input type="password" class="input-field" id="llmKeyInput2" placeholder="Groq LLM Key #2 (gsk_...)" style="width: 100%;">
+            </div>
           </div>
         </div>
 
-        <!-- Backup Groq Keys (Auto-Rotate for BOTH LLM & Whisper) -->
         <div class="setup-group">
-          <label class="setup-label">Groq Backup Keys #2–#5 (Auto-rotate on 429 limit for both LLM &amp; Whisper)</label>
-          <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 6px;">
-            <input type="password" class="input-field" id="groqKeyInput2" placeholder="Groq Backup Key #2 (gsk_...)">
-            <input type="password" class="input-field" id="groqKeyInput3" placeholder="Groq Backup Key #3 (gsk_...)">
-            <input type="password" class="input-field" id="groqKeyInput4" placeholder="Groq Backup Key #4 (gsk_...)">
-            <input type="password" class="input-field" id="groqKeyInput5" placeholder="Groq Backup Key #5 (gsk_...)">
-          </div>
+          <label class="setup-label">Deepgram Key (Optional — only if using Deepgram STT)</label>
+          <input type="password" class="input-field" id="deepgramKeyInput" placeholder="Optional..." style="width: 100%;">
         </div>
 
         <!-- Groq Model Selector -->
