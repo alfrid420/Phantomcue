@@ -28,9 +28,35 @@
       </div>
     </header>
 
-    <!-- LIVE COPILOT VIEW -->
+    <!-- LIVE COPILOT VIEW (Answer Display Window on top, all controls underneath) -->
     <main class="view-content" id="viewLive">
-      <!-- Primary Controls Bar (Always visible even in short/compact windows) -->
+      <!-- Real-Time AI Teleprompter Answer Panel (TOP) -->
+      <section class="teleprompter-panel">
+        <div class="panel-label">
+          <span>Your Spoken Answer</span>
+          <span style="font-size: 9px; color: #10b981;">1st-Person Human Tone</span>
+        </div>
+        <div class="teleprompter-content" id="liveAnswer">
+          <span class="placeholder">Your tailored, natural spoken answer will stream here live...</span>
+        </div>
+      </section>
+
+      <!-- Interviewer's Question Panel -->
+      <section class="question-panel">
+        <div class="panel-label">
+          <span>Question / Live Input</span>
+          <span class="engine-badge" id="engineBadge">STT: Groq Whisper</span>
+        </div>
+        <div class="question-text" id="liveQuestion">Listening for interviewer audio...</div>
+      </section>
+
+      <!-- Status banner -->
+      <div id="audioStatusText" class="status-banner">
+        <span id="statusMessage">Ready. Select System Audio or Mic and click Start.</span>
+        <span id="modelBadge" class="model-badge">Model: Auto</span>
+      </div>
+
+      <!-- Controls Bar (Underneath Answer Window) -->
       <section class="live-bar">
         <div class="toolbar-row">
           <div class="audio-indicator-wrap">
@@ -60,7 +86,7 @@
           <div class="action-btns">
             <button class="btn-action btn-start" id="btnStartCopilot">🎙️ Start</button>
             <button class="btn-action btn-stop" id="btnStopCopilot" style="display: none;">⏸️ Stop</button>
-            <button class="btn-action btn-answer" id="btnSubmitQuestion" title="Answer current question now (Alt+Shift+A / Ctrl+Enter)">⚡ Answer</button>
+            <button class="btn-action btn-answer" id="btnSubmitQuestion" title="Answer current question now (Enter / Alt+Shift+A)">⚡ Answer</button>
             <button class="btn-action btn-clear" id="btnClearCopilot" title="Clear screen">🗑️</button>
           </div>
         </div>
@@ -80,32 +106,6 @@
         </div>
       </section>
 
-      <!-- Status banner -->
-      <div id="audioStatusText" class="status-banner">
-        <span id="statusMessage">Ready. Select System Audio or Mic and click Start.</span>
-        <span id="modelBadge" class="model-badge">Model: Auto</span>
-      </div>
-
-      <!-- Interviewer's Question Panel -->
-      <section class="question-panel">
-        <div class="panel-label">
-          <span>Question / Live Input</span>
-          <span class="engine-badge" id="engineBadge">STT: Groq Whisper</span>
-        </div>
-        <div class="question-text" id="liveQuestion">Listening for interviewer audio...</div>
-      </section>
-
-      <!-- Real-Time AI Teleprompter Answer Panel -->
-      <section class="teleprompter-panel">
-        <div class="panel-label">
-          <span>Your Spoken Answer</span>
-          <span style="font-size: 9px; color: #10b981;">1st-Person Human Tone</span>
-        </div>
-        <div class="teleprompter-content" id="liveAnswer">
-          <span class="placeholder">Your tailored, natural spoken answer will stream here live...</span>
-        </div>
-      </section>
-
       <!-- Manual Question / Zoom Chat Input Bar -->
       <footer class="manual-bar">
         <input type="text" class="input-field" id="manualQuestionInput" placeholder="Type or paste a question &amp; press Enter...">
@@ -122,12 +122,35 @@
           <div style="display: flex; gap: 8px; flex-wrap: wrap;">
             <label class="radio-card">
               <input type="radio" name="sttEngine" value="groq" checked id="radioEngineGroq">
-              <span><strong>⚡ Groq Whisper</strong> (Uses your Groq key)</span>
+              <span><strong>⚡ Groq Whisper</strong> (Uses your Groq keys)</span>
             </label>
             <label class="radio-card">
               <input type="radio" name="sttEngine" value="deepgram" id="radioEngineDeepgram">
               <span><strong>🎙️ Deepgram Nova-2</strong></span>
             </label>
+          </div>
+        </div>
+
+        <!-- API Keys (Right at top for easy access) -->
+        <div class="setup-group" style="display: grid; grid-template-columns: 1fr 1fr; gap: 8px;">
+          <div>
+            <label class="setup-label">Groq API Key #1 (Primary LLM + Whisper)</label>
+            <input type="password" class="input-field" id="groqKeyInput" placeholder="gsk_..." style="width: 100%;">
+          </div>
+          <div>
+            <label class="setup-label">Deepgram Key (Optional)</label>
+            <input type="password" class="input-field" id="deepgramKeyInput" placeholder="Optional..." style="width: 100%;">
+          </div>
+        </div>
+
+        <!-- Backup Groq Keys (Auto-Rotate for BOTH LLM & Whisper) -->
+        <div class="setup-group">
+          <label class="setup-label">Groq Backup Keys #2–#5 (Auto-rotate on 429 limit for both LLM &amp; Whisper)</label>
+          <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 6px;">
+            <input type="password" class="input-field" id="groqKeyInput2" placeholder="Groq Backup Key #2 (gsk_...)">
+            <input type="password" class="input-field" id="groqKeyInput3" placeholder="Groq Backup Key #3 (gsk_...)">
+            <input type="password" class="input-field" id="groqKeyInput4" placeholder="Groq Backup Key #4 (gsk_...)">
+            <input type="password" class="input-field" id="groqKeyInput5" placeholder="Groq Backup Key #5 (gsk_...)">
           </div>
         </div>
 
@@ -169,24 +192,12 @@
           <textarea class="textarea-field" id="additionalInfoInput" rows="2" placeholder="e.g. 'Focus on backend &amp; system design examples'"></textarea>
         </div>
 
-        <!-- API Keys -->
-        <div class="setup-group" style="display: grid; grid-template-columns: 1fr 1fr; gap: 8px;">
-          <div>
-            <label class="setup-label">Groq API Key (Required)</label>
-            <input type="password" class="input-field" id="groqKeyInput" placeholder="gsk_..." style="width: 100%;">
-          </div>
-          <div>
-            <label class="setup-label">Deepgram Key (Optional)</label>
-            <input type="password" class="input-field" id="deepgramKeyInput" placeholder="Optional..." style="width: 100%;">
-          </div>
-        </div>
-
         <button class="btn-save-all" id="btnSaveSetup">💾 Save &amp; Activate Copilot</button>
         <div id="setupFeedback" style="font-size: 11px; text-align: center; height: 14px;"></div>
 
         <!-- Hotkeys Footer -->
         <div class="hotkey-cheat">
-          <span><kbd>Alt+Shift+A</kbd> Answer Now</span>
+          <span><kbd>Enter</kbd> / <kbd>Alt+Shift+A</kbd> Answer Question</span>
           <span><kbd>Alt+Shift+C</kbd> Pass On/Off</span>
           <span><kbd>Alt+Shift+H</kbd> Hide/Show</span>
           <span><kbd>Alt+Shift+X</kbd> Panic Hide</span>

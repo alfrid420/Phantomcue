@@ -89,6 +89,10 @@ const btnBrowseResume = document.getElementById("btnBrowseResume");
 const resumeStatus = document.getElementById("resumeStatus");
 const jobDescriptionInput = document.getElementById("jobDescriptionInput");
 const groqKeyInput = document.getElementById("groqKeyInput");
+const groqKeyInput2 = document.getElementById("groqKeyInput2");
+const groqKeyInput3 = document.getElementById("groqKeyInput3");
+const groqKeyInput4 = document.getElementById("groqKeyInput4");
+const groqKeyInput5 = document.getElementById("groqKeyInput5");
 const deepgramKeyInput = document.getElementById("deepgramKeyInput");
 const targetRoleInput = document.getElementById("targetRoleInput");
 const additionalInfoInput = document.getElementById("additionalInfoInput");
@@ -104,7 +108,7 @@ class DownsamplerProcessor extends AudioWorkletProcessor {
     super();
     this.ratio = sampleRate / 16000;
     this.pcmBuffer = [];
-    this.CHUNK_SIZE = 2048;
+    this.CHUNK_SIZE = 1024;
   }
 
   process(inputs) {
@@ -148,6 +152,10 @@ registerProcessor('downsampler-processor', DownsamplerProcessor);
 // -------------------------------------------------------------
 document.addEventListener("DOMContentLoaded", async () => {
   if (localStorage.getItem("phantom_groq_key")) groqKeyInput.value = localStorage.getItem("phantom_groq_key");
+  if (localStorage.getItem("phantom_groq_key_2") && groqKeyInput2) groqKeyInput2.value = localStorage.getItem("phantom_groq_key_2");
+  if (localStorage.getItem("phantom_groq_key_3") && groqKeyInput3) groqKeyInput3.value = localStorage.getItem("phantom_groq_key_3");
+  if (localStorage.getItem("phantom_groq_key_4") && groqKeyInput4) groqKeyInput4.value = localStorage.getItem("phantom_groq_key_4");
+  if (localStorage.getItem("phantom_groq_key_5") && groqKeyInput5) groqKeyInput5.value = localStorage.getItem("phantom_groq_key_5");
   if (localStorage.getItem("phantom_deepgram_key")) deepgramKeyInput.value = localStorage.getItem("phantom_deepgram_key");
   if (localStorage.getItem("phantom_job_desc")) jobDescriptionInput.value = localStorage.getItem("phantom_job_desc");
   if (localStorage.getItem("phantom_target_role")) targetRoleInput.value = localStorage.getItem("phantom_target_role");
@@ -172,6 +180,7 @@ document.addEventListener("DOMContentLoaded", async () => {
 
   // Switch audio source immediately on dropdown change
   audioSourceSelect.addEventListener("change", async () => {
+    audioSourceSelect.blur();
     localStorage.setItem("phantom_audio_source", audioSourceSelect.value);
     updateMicDropdownVisibility();
     if (isListening) {
@@ -182,6 +191,7 @@ document.addEventListener("DOMContentLoaded", async () => {
 
   // Switch microphone device immediately on dropdown change
   micDeviceSelect.addEventListener("change", async () => {
+    micDeviceSelect.blur();
     localStorage.setItem("phantom_mic_device", micDeviceSelect.value);
     if (isListening && (audioSourceSelect.value === "mic" || audioSourceSelect.value === "both")) {
       stopAudioCapture(true);
@@ -264,6 +274,13 @@ async function syncSavedContextToBackend() {
   if (backendSynced) return;
   const payload = {};
   const groqKey = localStorage.getItem("phantom_groq_key");
+  const groqKeys = [
+    groqKey,
+    localStorage.getItem("phantom_groq_key_2"),
+    localStorage.getItem("phantom_groq_key_3"),
+    localStorage.getItem("phantom_groq_key_4"),
+    localStorage.getItem("phantom_groq_key_5")
+  ].map(k => (k || "").trim()).filter(Boolean);
   const deepgramKey = localStorage.getItem("phantom_deepgram_key");
   const jdText = localStorage.getItem("phantom_job_desc");
   const targetRole = localStorage.getItem("phantom_target_role");
@@ -272,6 +289,7 @@ async function syncSavedContextToBackend() {
   const chosenModel = localStorage.getItem("phantom_groq_model");
 
   if (groqKey) payload.groq_api_key = groqKey;
+  if (groqKeys.length > 0) payload.groq_api_keys = groqKeys;
   if (deepgramKey) payload.deepgram_api_key = deepgramKey;
   if (jdText) payload.job_description = jdText;
   if (targetRole) payload.target_role = targetRole;
@@ -447,6 +465,11 @@ async function sendResumeFormData(formData, fileName) {
 
 btnSaveSetup.addEventListener("click", async () => {
   const groqKey = groqKeyInput.value.trim();
+  const groqKey2 = groqKeyInput2 ? groqKeyInput2.value.trim() : "";
+  const groqKey3 = groqKeyInput3 ? groqKeyInput3.value.trim() : "";
+  const groqKey4 = groqKeyInput4 ? groqKeyInput4.value.trim() : "";
+  const groqKey5 = groqKeyInput5 ? groqKeyInput5.value.trim() : "";
+  const groqKeys = [groqKey, groqKey2, groqKey3, groqKey4, groqKey5].filter(Boolean);
   const deepgramKey = deepgramKeyInput.value.trim();
   const jdText = jobDescriptionInput.value.trim();
   const targetRole = targetRoleInput.value.trim();
@@ -456,6 +479,10 @@ btnSaveSetup.addEventListener("click", async () => {
 
   currentEngine = selectedEngine;
   localStorage.setItem("phantom_groq_key", groqKey);
+  localStorage.setItem("phantom_groq_key_2", groqKey2);
+  localStorage.setItem("phantom_groq_key_3", groqKey3);
+  localStorage.setItem("phantom_groq_key_4", groqKey4);
+  localStorage.setItem("phantom_groq_key_5", groqKey5);
   localStorage.setItem("phantom_deepgram_key", deepgramKey);
   localStorage.setItem("phantom_job_desc", jdText);
   localStorage.setItem("phantom_target_role", targetRole);
@@ -490,6 +517,7 @@ btnSaveSetup.addEventListener("click", async () => {
         target_role: targetRole,
         additional_info: additionalInfo,
         groq_api_key: groqKey,
+        groq_api_keys: groqKeys,
         deepgram_api_key: deepgramKey,
         stt_engine: selectedEngine,
         groq_model: chosenModel
@@ -683,7 +711,7 @@ function scheduleAutoSubmit() {
   const text = currentQuestion.trim();
   if (text.length <= 4) return;
 
-  const waitMs = looksIncompleteQuestion(text) ? 1100 : 350;
+  const waitMs = looksIncompleteQuestion(text) ? 1800 : 900;
   autoSubmitTimer = setTimeout(() => {
     if (!speechActive && !isProcessing && hasLiveTranscript && currentQuestion.trim().length > 4) {
       submitQuestion(currentQuestion);
@@ -706,23 +734,14 @@ function handleWebSocketMessage(data) {
     case "speech_activity":
       speechActive = Boolean(data.active);
       if (speechActive) {
-        if (autoSubmitTimer) {
-          clearTimeout(autoSubmitTimer);
-          autoSubmitTimer = null;
-        }
         if (!isProcessing && liveQuestion) {
           liveQuestion.classList.add("transcribing");
           if (!hasLiveTranscript) {
             liveQuestion.textContent = "Listening to question...";
           }
         }
-      } else {
-        if (!isProcessing && liveQuestion) {
-          liveQuestion.classList.remove("transcribing");
-        }
-        if (hasLiveTranscript && !isProcessing) {
-          scheduleAutoSubmit();
-        }
+      } else if (!isProcessing && liveQuestion) {
+        liveQuestion.classList.remove("transcribing");
       }
       break;
 
@@ -741,9 +760,6 @@ function handleWebSocketMessage(data) {
         hasLiveTranscript = true;
         liveQuestion.textContent = data.text;
         liveQuestion.classList.remove("transcribing");
-        if (!speechActive) {
-          scheduleAutoSubmit();
-        }
       }
       break;
 
@@ -1117,14 +1133,8 @@ btnAskManual.addEventListener("click", () => {
   }
 });
 
-manualQuestionInput.addEventListener("keydown", (e) => {
-  if (e.key === "Enter") {
-    e.preventDefault();
-    btnAskManual.click();
-  }
-});
-
 btnSubmitQuestion.addEventListener("click", () => {
+  btnSubmitQuestion.blur();
   const target = getActiveQuestionToAnswer();
   if (target) {
     submitQuestion(target.text);
@@ -1134,16 +1144,29 @@ btnSubmitQuestion.addEventListener("click", () => {
   }
 });
 
-document.addEventListener("keydown", (e) => {
-  if (e.ctrlKey && e.key === "Enter") {
-    e.preventDefault();
-    const target = getActiveQuestionToAnswer();
-    if (target) {
-      submitQuestion(target.text);
-      if (target.fromManual) manualQuestionInput.value = "";
-    }
+// Capture-phase Enter handler on Live tab: prevents <select> dropdowns or buttons from hijacking Enter
+window.addEventListener("keydown", (e) => {
+  if (e.key !== "Enter") return;
+  if (viewLive && viewLive.style.display === "none") return;
+
+  const active = document.activeElement;
+  if (active && active.tagName === "TEXTAREA") return;
+
+  e.preventDefault();
+  e.stopPropagation();
+
+  if (active && (active.tagName === "SELECT" || active.tagName === "BUTTON")) {
+    active.blur();
   }
-});
+
+  const target = getActiveQuestionToAnswer();
+  if (target) {
+    submitQuestion(target.text);
+    if (target.fromManual) manualQuestionInput.value = "";
+  } else {
+    statusMessage.textContent = "Type a question or wait for audio transcription first.";
+  }
+}, true);
 
 function submitQuestion(questionText) {
   const cleanQ = questionText.trim();

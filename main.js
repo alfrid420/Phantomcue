@@ -67,8 +67,9 @@ async function launchPythonBackend() {
     console.log(`[PhantomCue] Spawning fresh Python backend: python ${backendScript}`);
     pythonProcess = spawn('python', [backendScript], {
       cwd: path.join(__dirname, 'backend'),
+      windowsHide: true,
       stdio: 'pipe',
-      shell: true
+      shell: false
     });
   }
 
@@ -95,18 +96,31 @@ function applyWindowsStealthAffinity(win) {
   try {
     const koffi = require('koffi');
     const user32 = koffi.load('user32.dll');
+    const is64 = process.arch === 'x64';
     const SetWindowDisplayAffinity = user32.func('bool __stdcall SetWindowDisplayAffinity(uintptr_t hWnd, uint32 dwAffinity)');
+    const GetWindowLong = is64
+      ? user32.func('int64 __stdcall GetWindowLongPtrW(uintptr_t hWnd, int32 nIndex)')
+      : user32.func('int32 __stdcall GetWindowLongW(uintptr_t hWnd, int32 nIndex)');
+    const SetWindowLong = is64
+      ? user32.func('int64 __stdcall SetWindowLongPtrW(uintptr_t hWnd, int32 nIndex, int64 dwNewLong)')
+      : user32.func('int32 __stdcall SetWindowLongW(uintptr_t hWnd, int32 nIndex, int32 dwNewLong)');
 
     const handleBuffer = win.getNativeWindowHandle();
-    const hwnd = process.arch === 'x64'
-      ? handleBuffer.readBigUInt64LE(0)
-      : handleBuffer.readUInt32LE(0);
+    const hwnd = is64 ? handleBuffer.readBigUInt64LE(0) : handleBuffer.readUInt32LE(0);
+
+    // Hide from Alt+Tab task switcher & taskbar (WS_EX_TOOLWINDOW, remove WS_EX_APPWINDOW)
+    const GWL_EXSTYLE = -20;
+    const WS_EX_TOOLWINDOW = 0x00000080;
+    const WS_EX_APPWINDOW = 0x00040000;
+    const exStyle = Number(GetWindowLong(hwnd, GWL_EXSTYLE));
+    const newStyle = (exStyle | WS_EX_TOOLWINDOW) & ~WS_EX_APPWINDOW;
+    SetWindowLong(hwnd, GWL_EXSTYLE, is64 ? BigInt(newStyle) : newStyle);
 
     const WDA_EXCLUDEFROMCAPTURE = 0x00000011; // 17
     const success = SetWindowDisplayAffinity(hwnd, WDA_EXCLUDEFROMCAPTURE);
 
     if (success) {
-      console.log(`[PhantomCue] ✅ Stealth API Success: SetWindowDisplayAffinity(hwnd=${hwnd}, 17) active.`);
+      console.log(`[PhantomCue] ✅ Stealth API Success: SetWindowDisplayAffinity(hwnd=${hwnd}, 17) + WS_EX_TOOLWINDOW active.`);
       return true;
     }
     return false;

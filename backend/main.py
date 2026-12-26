@@ -80,6 +80,16 @@ def pcm_to_wav(pcm_bytes: bytes, sample_rate: int = 16000, channels: int = 1) ->
 
 _MODEL_CACHE: Dict[str, Tuple[float, List[str]]] = {}
 _MODEL_CACHE_TTL = 300.0  # 5 minutes
+_ASYNC_CLIENT_POOL: Dict[str, AsyncGroq] = {}
+
+
+def get_async_groq_client(api_key: str) -> AsyncGroq:
+    """Reuses persistent AsyncGroq client per key to keep HTTP/TLS connections alive (cuts 300-600ms latency)."""
+    client = _ASYNC_CLIENT_POOL.get(api_key)
+    if client is None:
+        client = AsyncGroq(api_key=api_key)
+        _ASYNC_CLIENT_POOL[api_key] = client
+    return client
 
 
 def get_live_groq_models(client: Groq) -> List[str]:
@@ -182,6 +192,7 @@ class CopilotContext:
         self.target_role: str = ""
         self.additional_info: str = ""
         self.groq_api_key: str = clean_api_key(os.getenv("GROQ_API_KEY", ""))
+        self.groq_api_keys: List[str] = []
         self.deepgram_api_key: str = clean_api_key(os.getenv("DEEPGRAM_API_KEY", ""))
         self.stt_engine: str = "groq"
         self.groq_model: str = "auto"
@@ -189,7 +200,19 @@ class CopilotContext:
         self.running_transcript: str = ""
         self.last_answer_time: float = 0.0
         self.answer_cooldown_ms: int = 500
+        self.llm_cooldowns: Dict[Tuple[str, str], float] = {}
+        self.active_llm_key_idx: int = 0
         self._load_state()
+
+    def get_groq_key_pool(self) -> List[str]:
+        """Returns deduplicated ordered list of configured Groq API keys (Key 1..5)."""
+        pool: List[str] = []
+        candidates = [self.groq_api_key, *self.groq_api_keys, clean_api_key(os.getenv("GROQ_API_KEY", ""))]
+        for raw in candidates:
+            k = clean_api_key(raw)
+            if k and k not in pool:
+                pool.append(k)
+        return pool
 
     def _load_state(self):
         if not os.path.exists(STATE_FILE):
@@ -210,6 +233,9 @@ class CopilotContext:
             self.additional_info = data.get("additional_info", "") or ""
             if not self.groq_api_key and data.get("groq_api_key"):
                 self.groq_api_key = clean_api_key(data.get("groq_api_key"))
+            saved_keys = data.get("groq_api_keys") or []
+            if isinstance(saved_keys, list):
+                self.groq_api_keys = [clean_api_key(k) for k in saved_keys if clean_api_key(k)]
             if not self.deepgram_api_key and data.get("deepgram_api_key"):
                 self.deepgram_api_key = clean_api_key(data.get("deepgram_api_key"))
             self.stt_engine = data.get("stt_engine", "groq") or "groq"
@@ -230,6 +256,7 @@ class CopilotContext:
                 "target_role": self.target_role,
                 "additional_info": self.additional_info,
                 "groq_api_key": self.groq_api_key,
+                "groq_api_keys": self.groq_api_keys,
                 "deepgram_api_key": self.deepgram_api_key,
                 "stt_engine": self.stt_engine,
                 "groq_model": self.groq_model,
@@ -250,6 +277,7 @@ class ContextUpdate(BaseModel):
     target_role: Optional[str] = None
     additional_info: Optional[str] = None
     groq_api_key: Optional[str] = None
+    groq_api_keys: Optional[List[str]] = None
     deepgram_api_key: Optional[str] = None
     stt_engine: Optional[str] = None
     groq_model: Optional[str] = None
@@ -266,7 +294,8 @@ async def get_status():
         "resume_length": len(context.resume_text),
         "resume_entities": context.resume_entities,
         "has_job_description": bool(context.job_description),
-        "has_groq_key": bool(context.groq_api_key),
+        "has_groq_key": bool(context.get_groq_key_pool()),
+        "groq_keys_count": len(context.get_groq_key_pool()),
         "has_deepgram_key": bool(context.deepgram_api_key),
         "stt_engine": context.stt_engine,
         "model": context.groq_model,
@@ -380,6 +409,11 @@ async def update_context(data: ContextUpdate):
         cleaned = clean_api_key(data.groq_api_key)
         if cleaned:
             context.groq_api_key = cleaned
+    if data.groq_api_keys is not None:
+        cleaned_pool = [clean_api_key(k) for k in data.groq_api_keys if clean_api_key(k)]
+        context.groq_api_keys = cleaned_pool
+        if cleaned_pool and not context.groq_api_key:
+            context.groq_api_key = cleaned_pool[0]
     if data.deepgram_api_key is not None:
         context.deepgram_api_key = clean_api_key(data.deepgram_api_key)
     if data.stt_engine is not None:
@@ -591,14 +625,13 @@ async def stream_groq_answer(question: str, tone: str = "standard", websocket: O
             })
         return ""
 
-    api_key = context.groq_api_key or clean_api_key(os.getenv("GROQ_API_KEY", ""))
-    if not api_key:
+    key_pool = context.get_groq_key_pool()
+    if not key_pool:
         err_msg = "⚠️ Groq API key is missing! Open Resume & Setup, enter your Groq key, and click Save."
         if websocket:
             await websocket.send_json({"type": "error", "message": err_msg})
         return err_msg
 
-    async_client = AsyncGroq(api_key=api_key)
     system_prompt = build_system_prompt(tone)
 
     # Treat every question as a fresh, distinct interaction so previous questions never bleed into new answers
@@ -613,55 +646,76 @@ async def stream_groq_answer(question: str, tone: str = "standard", websocket: O
     if websocket:
         await websocket.send_json({"type": "answer_start", "question": q_clean})
 
-    live_models = await get_live_groq_models_async(async_client, api_key)
-    candidate_order = []
-    if context.groq_model and context.groq_model != "auto" and context.groq_model in live_models:
-        candidate_order.append(context.groq_model)
-    for m in live_models:
-        if m not in candidate_order:
-            candidate_order.append(m)
+    n_keys = len(key_pool)
+    start_idx = context.active_llm_key_idx % n_keys
+    ordered_key_indices = [(start_idx + offset) % n_keys for offset in range(n_keys)]
 
     full_answer = ""
     last_error = ""
+    now = time.time()
 
-    for model_name in candidate_order:
-        full_answer = ""
-        try:
-            logger.info(f"Streaming human answer with active Groq model: {model_name}")
-            stream = await async_client.chat.completions.create(
-                model=model_name,
-                messages=messages,
-                temperature=0.7,
-                max_tokens=700,
-                stream=True,
-            )
+    for key_idx in ordered_key_indices:
+        api_key = key_pool[key_idx]
+        async_client = get_async_groq_client(api_key)
+        live_models = await get_live_groq_models_async(async_client, api_key)
 
-            async for chunk in stream:
-                delta = chunk.choices[0].delta.content or ""
-                if delta:
-                    full_answer += delta
-                    if websocket:
-                        await websocket.send_json({"type": "answer_chunk", "token": delta})
-                        await asyncio.sleep(0)
+        candidate_order = []
+        if context.groq_model and context.groq_model != "auto" and context.groq_model in live_models:
+            candidate_order.append(context.groq_model)
+        for m in live_models:
+            if m not in candidate_order:
+                candidate_order.append(m)
 
-            context.groq_model = model_name
-            context.history.append({"question": q_clean, "answer": full_answer})
+        for model_name in candidate_order:
+            if now < context.llm_cooldowns.get((api_key, model_name), 0.0):
+                continue
 
-            if websocket:
-                await websocket.send_json({
-                    "type": "answer_done",
-                    "full_answer": full_answer,
-                    "model_used": model_name,
-                })
+            full_answer = ""
+            try:
+                logger.info(f"Streaming human answer with Groq Key #{key_idx + 1}, model: {model_name}")
+                stream = await async_client.chat.completions.create(
+                    model=model_name,
+                    messages=messages,
+                    temperature=0.7,
+                    max_tokens=700,
+                    stream=True,
+                )
 
-            context.last_answer_time = time.time()
-            return full_answer
+                async for chunk in stream:
+                    delta = chunk.choices[0].delta.content or ""
+                    if delta:
+                        full_answer += delta
+                        if websocket:
+                            await websocket.send_json({"type": "answer_chunk", "token": delta})
+                            await asyncio.sleep(0)
 
-        except Exception as e:
-            err_str = str(e)
-            last_error = err_str
-            logger.warning(f"Groq model {model_name} threw: {err_str}. Trying next active model...")
-            continue
+                context.active_llm_key_idx = key_idx
+                context.groq_model = model_name
+                context.history.append({"question": q_clean, "answer": full_answer})
+
+                if websocket:
+                    await websocket.send_json({
+                        "type": "answer_done",
+                        "full_answer": full_answer,
+                        "model_used": model_name,
+                        "key_used": key_idx + 1,
+                    })
+
+                context.last_answer_time = time.time()
+                return full_answer
+
+            except Exception as e:
+                err_str = str(e)
+                last_error = err_str
+                if "429" in err_str or "rate limit" in err_str.lower() or "401" in err_str:
+                    context.llm_cooldowns[(api_key, model_name)] = time.time() + 60.0
+                    logger.warning(f"Groq LLM Key #{key_idx + 1} ({model_name}) hit {err_str[:60]}; rotating...")
+                    # On 401/429, break to next API key if rate-limited on this key
+                    if "401" in err_str:
+                        break
+                    continue
+                logger.warning(f"Groq model {model_name} threw: {err_str}. Trying next active model...")
+                continue
 
     if websocket:
         await websocket.send_json({"type": "error", "message": f"Groq Error: {last_error}"})
@@ -688,14 +742,16 @@ class VADSegmenter:
         self.pre_roll_max_bytes = int(sample_rate * 0.3) * 2
         self.speech_started = False
         self.silence_frames = 0
-        self.hangover_frames = max(1, int(450 / self.frame_ms))    # 450ms pause ends utterance quickly
-        self.max_segment_frames = max(1, int(4000 / self.frame_ms)) # 4s max chunk for fast response on continuous audio
-        self.min_segment_frames = max(1, int(300 / self.frame_ms))  # 300ms speech minimum
-        self.base_threshold = 75.0
+        self.hangover_frames = max(1, int(450 / self.frame_ms))    # 450ms pause finalizes phrase immediately
+        self.max_segment_frames = max(1, int(3500 / self.frame_ms)) # 3.5s max chunk for ultra-low latency
+        self.min_segment_frames = max(1, int(240 / self.frame_ms))  # 240ms speech minimum
+        self.interim_emit_frames = max(1, int(600 / self.frame_ms)) # live preview every 600ms while speaking
+        self.interim_frame_counter = 0
+        self.base_threshold = 45.0
         self.frames_in_segment = 0
         self.speech_frames = 0
         self.consecutive_speech_frames = 0
-        self.noise_floor = 40.0
+        self.noise_floor = 25.0
         self.last_rms = 0.0
 
     def _rms(self, frame: bytes) -> float:
@@ -708,9 +764,9 @@ class VADSegmenter:
             total += val * val
         return (total / n) ** 0.5
 
-    def push(self, pcm_data: bytes) -> List[bytes]:
+    def push(self, pcm_data: bytes) -> List[Tuple[str, bytes]]:
         self.buffer.extend(pcm_data)
-        segments = []
+        segments: List[Tuple[str, bytes]] = []
 
         while len(self.buffer) >= self.bytes_per_frame:
             frame = bytes(self.buffer[:self.bytes_per_frame])
@@ -719,10 +775,10 @@ class VADSegmenter:
             self.last_rms = rms
 
             # Only adapt noise floor on genuinely quiet background frames so YouTube speech doesn't raise the gate
-            if not self.speech_started and rms < 280.0:
+            if not self.speech_started and rms < 220.0:
                 self.noise_floor = 0.92 * self.noise_floor + 0.08 * rms
 
-            threshold = max(self.base_threshold, min(260.0, self.noise_floor * 1.8))
+            threshold = max(self.base_threshold, min(180.0, self.noise_floor * 1.7))
 
             if rms > threshold:
                 self.consecutive_speech_frames += 1
@@ -731,9 +787,8 @@ class VADSegmenter:
                     self.frames_in_segment = 0
                     self.speech_frames = 0
                     self.silence_frames = 0
+                    self.interim_frame_counter = 0
                     self.segment.extend(self.pre_roll)
-                # Only reset silence hangover if real speech continues (>=2 frames or strong peak),
-                # so a single 30ms click/hum never stalls the end-of-utterance timer.
                 if self.consecutive_speech_frames >= 2 or rms > threshold * 1.4:
                     self.silence_frames = 0
                 else:
@@ -741,6 +796,10 @@ class VADSegmenter:
                 self.speech_frames += 1
                 self.segment.extend(frame)
                 self.frames_in_segment += 1
+                self.interim_frame_counter += 1
+                if self.interim_frame_counter >= self.interim_emit_frames and len(self.segment) >= 8000:
+                    segments.append(("interim", bytes(self.segment)))
+                    self.interim_frame_counter = 0
             elif self.speech_started:
                 self.consecutive_speech_frames = 0
                 self.silence_frames += 1
@@ -759,12 +818,13 @@ class VADSegmenter:
                 )
                 if ended:
                     if self.speech_frames >= self.min_segment_frames and len(self.segment) >= 10000:
-                        segments.append(bytes(self.segment))
+                        segments.append(("final", bytes(self.segment)))
                     self.segment = bytearray()
                     self.speech_started = False
                     self.silence_frames = 0
                     self.frames_in_segment = 0
                     self.speech_frames = 0
+                    self.interim_frame_counter = 0
 
         return segments
 
@@ -815,6 +875,10 @@ class GroqWhisperSTT(STTEngine):
         self._last_activity_ping = 0.0
         self._utterance_epoch = 0
         self._last_transcript_time = 0.0
+        self._whisper_cooldowns: Dict[Tuple[str, str], float] = {}
+        self._active_key_idx = 0
+        self._interim_task: Optional[asyncio.Task] = None
+        self._final_seq = 0
 
     async def connect(self):
         if self._worker_task is None or self._worker_task.done():
@@ -858,8 +922,16 @@ class GroqWhisperSTT(STTEngine):
                 f"noise_floor={self.vad_segmenter.noise_floor:.1f}, queue={self.segment_queue.qsize()}"
             )
 
-        for segment in segments:
-            await self.segment_queue.put((self._utterance_epoch, segment))
+        for seg_type, segment in segments:
+            if seg_type == "interim":
+                # Run live interim preview in parallel (never blocks final queue; skipped if one is already running)
+                if self._interim_task is None or self._interim_task.done():
+                    self._interim_task = asyncio.create_task(
+                        self._transcribe_segment(segment, self._utterance_epoch, is_interim=True, seq_at_start=self._final_seq)
+                    )
+            else:
+                self._final_seq += 1
+                await self.segment_queue.put((self._utterance_epoch, "final", segment))
 
         is_active = self.vad_segmenter.speech_started or self._is_transcribing or not self.segment_queue.empty()
         await self._notify_activity(is_active)
@@ -867,12 +939,12 @@ class GroqWhisperSTT(STTEngine):
     async def _transcription_worker(self):
         try:
             while True:
-                epoch, pcm_data = await self.segment_queue.get()
+                epoch, seg_type, pcm_data = await self.segment_queue.get()
                 try:
                     if not self.paused and epoch == self._utterance_epoch:
                         self._is_transcribing = True
                         await self._notify_activity(True)
-                        await self._transcribe_segment(pcm_data, epoch)
+                        await self._transcribe_segment(pcm_data, epoch, is_interim=(seg_type == "interim"))
                 finally:
                     self._is_transcribing = False
                     self.segment_queue.task_done()
@@ -896,6 +968,7 @@ class GroqWhisperSTT(STTEngine):
         self.vad_segmenter.silence_frames = 0
         self.vad_segmenter.frames_in_segment = 0
         self.vad_segmenter.speech_frames = 0
+        self.vad_segmenter.interim_frame_counter = 0
         while not self.segment_queue.empty():
             try:
                 self.segment_queue.get_nowait()
@@ -905,13 +978,13 @@ class GroqWhisperSTT(STTEngine):
         self.context.running_transcript = ""
         self._last_speech_active_sent = False
 
-    async def _transcribe_segment(self, pcm_data: bytes, epoch: int):
-        if self.paused or epoch != self._utterance_epoch or len(pcm_data) < 8000:
+    async def _transcribe_segment(self, pcm_data: bytes, epoch: int, is_interim: bool = False, seq_at_start: int = 0):
+        if self.paused or epoch != self._utterance_epoch or len(pcm_data) < 6000:
             return
 
-        groq_key = self.context.groq_api_key or clean_api_key(os.getenv("GROQ_API_KEY", ""))
-        if not groq_key:
-            logger.warning("Skipping Whisper transcription because GROQ_API_KEY is empty.")
+        key_pool = self.context.get_groq_key_pool()
+        if not key_pool:
+            logger.warning("Skipping Whisper transcription because no GROQ_API_KEY is set.")
             await self.websocket.send_json({
                 "type": "status",
                 "message": "⚠️ Cannot transcribe: Groq API key not set in Resume & Setup."
@@ -920,19 +993,70 @@ class GroqWhisperSTT(STTEngine):
 
         try:
             wav_bytes = pcm_to_wav(pcm_data, sample_rate=16000, channels=1)
-            async_client = AsyncGroq(api_key=groq_key)
+            whisper_models = ["whisper-large-v3-turbo", "whisper-large-v3"]
+            now = time.time()
 
-            transcription = await async_client.audio.transcriptions.create(
-                file=("audio.wav", wav_bytes),
-                model="whisper-large-v3-turbo",
-                prompt="Technical job interview question or conversation in English.",
-                response_format="text",
-                temperature=0.0,
-                language="en",
-            )
+            # Build ordered candidates starting from current active key index, rotating on 429
+            n_keys = len(key_pool)
+            start_idx = self._active_key_idx % n_keys
+            ordered_indices = [(start_idx + offset) % n_keys for offset in range(n_keys)]
 
-            # Discard stale transcript if a reset/trigger_answer happened while Whisper was in flight
+            candidates: List[Tuple[int, str, str]] = []
+            for idx in ordered_indices:
+                k = key_pool[idx]
+                for w_model in whisper_models:
+                    if now >= self._whisper_cooldowns.get((k, w_model), 0.0):
+                        candidates.append((idx, k, w_model))
+
+            if not candidates:
+                soonest = min(self._whisper_cooldowns.values())
+                wait_s = max(1, int(soonest - now))
+                await self.websocket.send_json({
+                    "type": "status",
+                    "message": f"⏳ All {n_keys} Whisper key(s) rate-limited ({wait_s}s cooldown)."
+                })
+                return
+
+            transcription = None
+            last_err = None
+            prev_idx = start_idx
+
+            for idx, k, w_model in candidates:
+                try:
+                    async_client = get_async_groq_client(k)
+                    transcription = await async_client.audio.transcriptions.create(
+                        file=("audio.wav", wav_bytes),
+                        model=w_model,
+                        prompt="Technical job interview question or conversation in English.",
+                        response_format="text",
+                        temperature=0.0,
+                        language="en",
+                    )
+                    if idx != prev_idx:
+                        self._active_key_idx = idx
+                        await self.websocket.send_json({
+                            "type": "status",
+                            "message": f"🔄 Whisper rotated to Key #{idx + 1} ({w_model}) — Listening..."
+                        })
+                    else:
+                        self._active_key_idx = idx
+                    break
+                except Exception as model_err:
+                    err_str = str(model_err)
+                    last_err = model_err
+                    if "429" in err_str or "rate limit" in err_str.lower() or "401" in err_str:
+                        self._whisper_cooldowns[(k, w_model)] = time.time() + 60.0
+                        logger.warning(f"Whisper error on Key #{idx + 1} ({w_model}); rotating to next key/model.")
+                        continue
+                    raise
+
+            if transcription is None:
+                raise last_err
+
+            # Discard stale transcript if a reset/trigger_answer or newer final arrived while in flight
             if self.paused or epoch != self._utterance_epoch:
+                return
+            if is_interim and seq_at_start != self._final_seq:
                 return
 
             text = str(transcription).strip()
@@ -943,18 +1067,29 @@ class GroqWhisperSTT(STTEngine):
                     "thanks for watching", "thanks for watching.", "subtitles by", "mm-hmm", "uh-huh"
                 }
                 if text.lower() not in hallucinations:
-                    now = time.time()
-                    # If >4s since last spoken chunk, treat as a brand new question instead of merging
-                    if self.context.running_transcript and (now - self._last_transcript_time) <= 4.0:
-                        self.context.running_transcript += " " + text
+                    if is_interim:
+                        preview = (
+                            f"{self.context.running_transcript} {text}".strip()
+                            if self.context.running_transcript
+                            else text
+                        )
+                        await self.websocket.send_json({
+                            "type": "transcript_interim",
+                            "text": preview,
+                        })
                     else:
-                        self.context.running_transcript = text
-                    self._last_transcript_time = now
-                    logger.info(f"[Groq Whisper STT]: {text}")
-                    await self.websocket.send_json({
-                        "type": "transcript_final",
-                        "text": self.context.running_transcript,
-                    })
+                        now = time.time()
+                        # Keep appending phrases of the same question until user presses Enter / Clear (15s window)
+                        if self.context.running_transcript and (now - self._last_transcript_time) <= 15.0:
+                            self.context.running_transcript += " " + text
+                        else:
+                            self.context.running_transcript = text
+                        self._last_transcript_time = now
+                        logger.info(f"[Groq Whisper STT]: {text}")
+                        await self.websocket.send_json({
+                            "type": "transcript_final",
+                            "text": self.context.running_transcript,
+                        })
         except Exception as e:
             logger.error(f"Groq Whisper transcription error: {e}")
             await self.websocket.send_json({
