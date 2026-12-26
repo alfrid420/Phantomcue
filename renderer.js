@@ -17,6 +17,7 @@ let isStartingCapture = false;
 let currentQuestion = "";
 let hasLiveTranscript = false;
 let currentAnswer = "";
+let answeredQuestion = "";
 let currentEngine = "groq";
 let isProcessing = false;
 let processingWatchdog = null;
@@ -646,6 +647,16 @@ function looksIncompleteQuestion(text) {
   return trailingConnectors.has(lastWord);
 }
 
+function renderAnswerDisplay(answerBodyHtml) {
+  if (answeredQuestion) {
+    return (
+      `<div style="color: #93c5fd; font-weight: 600; margin-bottom: 14px; line-height: 1.4;">Q: ${escapeHtml(answeredQuestion)}</div>` +
+      `<div style="margin-top: 4px;">${answerBodyHtml}</div>`
+    );
+  }
+  return answerBodyHtml;
+}
+
 function resetWordStreamState() {
   if (wordStreamTimer) {
     clearInterval(wordStreamTimer);
@@ -679,7 +690,7 @@ function finalizeWordStreamIfDrained() {
     clearInterval(wordStreamTimer);
     wordStreamTimer = null;
   }
-  liveAnswer.innerHTML = formatTeleprompter(currentAnswer);
+  liveAnswer.innerHTML = renderAnswerDisplay(formatTeleprompter(currentAnswer));
   if (pendingModelUsed && modelBadge) {
     modelBadge.textContent = `Model: ${pendingModelUsed}`;
   }
@@ -705,7 +716,7 @@ function startWordStreamLoop() {
       for (let i = 0; i < step && wordQueue.length > 0; i++) {
         currentAnswer += wordQueue.shift();
       }
-      liveAnswer.innerHTML = formatTeleprompter(currentAnswer) + '<span class="blinking-cursor">▋</span>';
+      liveAnswer.innerHTML = renderAnswerDisplay(formatTeleprompter(currentAnswer) + '<span class="blinking-cursor">▋</span>');
       liveAnswer.scrollTop = liveAnswer.scrollHeight;
     } else if (streamDonePending && pendingTokenBuffer.length > 0) {
       wordQueue.push(pendingTokenBuffer);
@@ -783,8 +794,9 @@ function handleWebSocketMessage(data) {
         autoSubmitTimer = null;
       }
       resetWordStreamState();
+      answeredQuestion = data.question || answeredQuestion || "";
       currentAnswer = "";
-      liveAnswer.innerHTML = '<span class="cursor">● Generating natural answer...</span>';
+      liveAnswer.innerHTML = renderAnswerDisplay('<span class="cursor">● Generating natural answer...</span>');
       isProcessing = true;
       clearProcessingWatchdog();
       processingWatchdog = setTimeout(() => {
@@ -834,6 +846,7 @@ function handleWebSocketMessage(data) {
       clearProcessingWatchdog();
       currentQuestion = "";
       hasLiveTranscript = false;
+      answeredQuestion = "";
       currentAnswer = "";
       liveQuestion.textContent = "Listening for interviewer audio...";
       liveAnswer.innerHTML = '<span class="placeholder">Your tailored, natural spoken answer will stream here live...</span>';
@@ -1201,11 +1214,12 @@ function submitQuestion(questionText) {
   // Immediately clear live transcript state so the previous question cannot merge with the next one
   currentQuestion = "";
   hasLiveTranscript = false;
+  answeredQuestion = cleanQ;
   currentAnswer = "";
 
   liveQuestion.textContent = cleanQ;
   liveQuestion.classList.remove("transcribing");
-  liveAnswer.innerHTML = '<span class="cursor">● Generating natural answer...</span>';
+  liveAnswer.innerHTML = renderAnswerDisplay('<span class="cursor">● Generating natural answer...</span>');
 
   if (copilotSocket && copilotSocket.readyState === WebSocket.OPEN) {
     copilotSocket.send(JSON.stringify({
@@ -1224,6 +1238,7 @@ btnClearCopilot.addEventListener("click", () => {
   resetWordStreamState();
   currentQuestion = "";
   hasLiveTranscript = false;
+  answeredQuestion = "";
   currentAnswer = "";
   isProcessing = false;
   clearProcessingWatchdog();

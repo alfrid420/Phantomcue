@@ -784,10 +784,12 @@ class VADSegmenter:
         self.pre_roll_max_bytes = int(sample_rate * 0.3) * 2
         self.speech_started = False
         self.silence_frames = 0
-        self.hangover_frames = max(1, int(550 / self.frame_ms))    # 550ms pause finalizes phrase cleanly
-        self.max_segment_frames = max(1, int(4500 / self.frame_ms)) # 4.5s max chunk (1 Whisper call per phrase)
-        self.min_segment_frames = max(1, int(360 / self.frame_ms))  # 360ms speech minimum
-        self.base_threshold = 50.0
+        self.hangover_frames = max(1, int(360 / self.frame_ms))    # 360ms pause finalizes phrase fast
+        self.max_segment_frames = max(1, int(2700 / self.frame_ms)) # 2.7s max chunk so text appears quickly
+        self.min_segment_frames = max(1, int(300 / self.frame_ms))  # 300ms speech minimum
+        self.interim_interval_frames = max(1, int(900 / self.frame_ms))  # live preview every 900ms while speaking
+        self.next_interim_frame = self.interim_interval_frames
+        self.base_threshold = 70.0
         self.frames_in_segment = 0
         self.speech_frames = 0
         self.consecutive_speech_frames = 0
@@ -822,19 +824,25 @@ class VADSegmenter:
 
             if rms > threshold:
                 self.consecutive_speech_frames += 1
-                if not self.speech_started:
+                if not self.speech_started and (self.consecutive_speech_frames >= 3 or rms > threshold * 1.6):
                     self.speech_started = True
                     self.frames_in_segment = 0
                     self.speech_frames = 0
                     self.silence_frames = 0
+                    self.next_interim_frame = self.interim_interval_frames
                     self.segment.extend(self.pre_roll)
-                if self.consecutive_speech_frames >= 2 or rms > threshold * 1.4:
-                    self.silence_frames = 0
+                if self.speech_started:
+                    if self.consecutive_speech_frames >= 2 or rms > threshold * 1.4:
+                        self.silence_frames = 0
+                    else:
+                        self.silence_frames += 1
+                    self.speech_frames += 1
+                    self.segment.extend(frame)
+                    self.frames_in_segment += 1
                 else:
-                    self.silence_frames += 1
-                self.speech_frames += 1
-                self.segment.extend(frame)
-                self.frames_in_segment += 1
+                    self.pre_roll.extend(frame)
+                    if len(self.pre_roll) > self.pre_roll_max_bytes:
+                        self.pre_roll = self.pre_roll[-self.pre_roll_max_bytes:]
             elif self.speech_started:
                 self.consecutive_speech_frames = 0
                 self.silence_frames += 1
@@ -852,13 +860,21 @@ class VADSegmenter:
                     or self.frames_in_segment >= self.max_segment_frames
                 )
                 if ended:
-                    if self.speech_frames >= self.min_segment_frames and len(self.segment) >= 10000:
+                    if self.speech_frames >= self.min_segment_frames and len(self.segment) >= 9600:
                         segments.append(("final", bytes(self.segment)))
                     self.segment = bytearray()
                     self.speech_started = False
                     self.silence_frames = 0
                     self.frames_in_segment = 0
                     self.speech_frames = 0
+                    self.next_interim_frame = self.interim_interval_frames
+                elif (
+                    self.frames_in_segment >= self.next_interim_frame
+                    and self.speech_frames >= 10
+                    and len(self.segment) >= 12000
+                ):
+                    segments.append(("interim", bytes(self.segment)))
+                    self.next_interim_frame += self.interim_interval_frames
 
         return segments
 
@@ -912,6 +928,7 @@ class GroqWhisperSTT(STTEngine):
         self._whisper_cooldowns: Dict[Tuple[str, str], float] = {}
         self._active_key_idx = 0
         self._interim_task: Optional[asyncio.Task] = None
+        self._last_interim_time = 0.0
         self._final_seq = 0
 
     async def connect(self):
@@ -957,8 +974,10 @@ class GroqWhisperSTT(STTEngine):
 
         for seg_type, segment in segments:
             if seg_type == "interim":
-                # Run live interim preview in parallel (never blocks final queue; skipped if one is already running)
-                if self._interim_task is None or self._interim_task.done():
+                # Run live interim preview in parallel (never blocks final queue)
+                min_gap = 0.7 if len(self.context.get_whisper_key_pool()) >= 2 else 1.8
+                if (now - self._last_interim_time) >= min_gap and (self._interim_task is None or self._interim_task.done()):
+                    self._last_interim_time = now
                     self._interim_task = asyncio.create_task(
                         self._transcribe_segment(segment, self._utterance_epoch, is_interim=True, seq_at_start=self._final_seq)
                     )
@@ -1001,6 +1020,7 @@ class GroqWhisperSTT(STTEngine):
         self.vad_segmenter.silence_frames = 0
         self.vad_segmenter.frames_in_segment = 0
         self.vad_segmenter.speech_frames = 0
+        self.vad_segmenter.next_interim_frame = self.vad_segmenter.interim_interval_frames
         while not self.segment_queue.empty():
             try:
                 self.segment_queue.get_nowait()
@@ -1010,8 +1030,51 @@ class GroqWhisperSTT(STTEngine):
         self.context.running_transcript = ""
         self._last_speech_active_sent = False
 
+    def _is_whisper_hallucination(self, text: str) -> bool:
+        norm = re.sub(r"\s+", " ", text.strip().lower())
+        if len(norm) <= 2:
+            return True
+
+        hallucinations = {
+            "[blank_audio]", "(inaudible)", "thank you.", "thank you", "thankyou",
+            "thanks", "thanks.", "bye", "bye.", "bye bye", "goodbye", "you",
+            "thanks for watching", "thanks for watching.", "thank you for watching",
+            "thank you for watching.", "we are moving to the next video",
+            "we are moving to the next video.", "moving to the next video",
+            "moving to the next video.", "see you in the next video",
+            "see you in the next video.", "please subscribe", "like and subscribe",
+            "subtitles by", "amara.org", "mbc news", "mm-hmm", "uh-huh",
+        }
+        if norm in hallucinations:
+            return True
+
+        for phrase in (
+            "we are moving to the next video",
+            "moving to the next video",
+            "thank you for watching",
+            "thanks for watching",
+            "see you in the next video",
+            "like and subscribe",
+            "subtitles by",
+            "amara.org",
+            "mbc news",
+        ):
+            if phrase in norm:
+                return True
+
+        # Detect repeated identical sentences (classic Whisper silence loop)
+        sentences = [s.strip() for s in re.split(r"[.!?]+", norm) if s.strip()]
+        if len(sentences) >= 2 and len(set(sentences)) == 1 and len(sentences[0].split()) <= 10:
+            return True
+
+        return False
+
     async def _transcribe_segment(self, pcm_data: bytes, epoch: int, is_interim: bool = False, seq_at_start: int = 0):
         if self.paused or epoch != self._utterance_epoch or len(pcm_data) < 6000:
+            return
+
+        # Skip silent / low-energy hum chunks before hitting Whisper to prevent hallucinations & save quota
+        if self.vad_segmenter._rms(pcm_data) < 65.0:
             return
 
         key_pool = self.context.get_whisper_key_pool()
@@ -1060,7 +1123,7 @@ class GroqWhisperSTT(STTEngine):
                         file=("audio.wav", wav_bytes),
                         model=w_model,
                         prompt="Technical job interview question or conversation in English.",
-                        response_format="text",
+                        response_format="verbose_json",
                         temperature=0.0,
                         language="en",
                     )
@@ -1091,37 +1154,52 @@ class GroqWhisperSTT(STTEngine):
             if is_interim and seq_at_start != self._final_seq:
                 return
 
-            text = str(transcription).strip()
-            if text and len(text) > 2:
-                hallucinations = {
-                    "[blank_audio]", "(inaudible)", "thank you.", "thank you", "thankyou",
-                    "thanks", "thanks.", "bye", "bye bye", "goodbye", "you",
-                    "thanks for watching", "thanks for watching.", "subtitles by", "mm-hmm", "uh-huh"
-                }
-                if text.lower() not in hallucinations:
-                    if is_interim:
-                        preview = (
-                            f"{self.context.running_transcript} {text}".strip()
-                            if self.context.running_transcript
-                            else text
-                        )
-                        await self.websocket.send_json({
-                            "type": "transcript_interim",
-                            "text": preview,
-                        })
+            if isinstance(transcription, str):
+                text = transcription.strip()
+            else:
+                text = (getattr(transcription, "text", None) or "").strip()
+                segments = getattr(transcription, "segments", None) or []
+                if segments:
+                    no_speech_probs = []
+                    avg_logprobs = []
+                    for seg in segments:
+                        nsp = seg.get("no_speech_prob") if isinstance(seg, dict) else getattr(seg, "no_speech_prob", None)
+                        alp = seg.get("avg_logprob") if isinstance(seg, dict) else getattr(seg, "avg_logprob", None)
+                        if nsp is not None:
+                            no_speech_probs.append(float(nsp))
+                        if alp is not None:
+                            avg_logprobs.append(float(alp))
+                    if no_speech_probs and all(p > 0.72 for p in no_speech_probs):
+                        logger.info(f"[Whisper Dropped] High no_speech_prob={no_speech_probs}: {text}")
+                        return
+                    if avg_logprobs and all(lp < -1.15 for lp in avg_logprobs):
+                        logger.info(f"[Whisper Dropped] Low avg_logprob={avg_logprobs}: {text}")
+                        return
+
+            if text and not self._is_whisper_hallucination(text):
+                if is_interim:
+                    preview = (
+                        f"{self.context.running_transcript} {text}".strip()
+                        if self.context.running_transcript
+                        else text
+                    )
+                    await self.websocket.send_json({
+                        "type": "transcript_interim",
+                        "text": preview,
+                    })
+                else:
+                    now = time.time()
+                    # Keep appending phrases of the same question until user presses Enter / Clear (15s window)
+                    if self.context.running_transcript and (now - self._last_transcript_time) <= 15.0:
+                        self.context.running_transcript += " " + text
                     else:
-                        now = time.time()
-                        # Keep appending phrases of the same question until user presses Enter / Clear (15s window)
-                        if self.context.running_transcript and (now - self._last_transcript_time) <= 15.0:
-                            self.context.running_transcript += " " + text
-                        else:
-                            self.context.running_transcript = text
-                        self._last_transcript_time = now
-                        logger.info(f"[Groq Whisper STT]: {text}")
-                        await self.websocket.send_json({
-                            "type": "transcript_final",
-                            "text": self.context.running_transcript,
-                        })
+                        self.context.running_transcript = text
+                    self._last_transcript_time = now
+                    logger.info(f"[Groq Whisper STT]: {text}")
+                    await self.websocket.send_json({
+                        "type": "transcript_final",
+                        "text": self.context.running_transcript,
+                    })
         except Exception as e:
             logger.error(f"Groq Whisper transcription error: {e}")
             await self.websocket.send_json({
