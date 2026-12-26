@@ -742,16 +742,14 @@ class VADSegmenter:
         self.pre_roll_max_bytes = int(sample_rate * 0.3) * 2
         self.speech_started = False
         self.silence_frames = 0
-        self.hangover_frames = max(1, int(450 / self.frame_ms))    # 450ms pause finalizes phrase immediately
-        self.max_segment_frames = max(1, int(3500 / self.frame_ms)) # 3.5s max chunk for ultra-low latency
-        self.min_segment_frames = max(1, int(240 / self.frame_ms))  # 240ms speech minimum
-        self.interim_emit_frames = max(1, int(600 / self.frame_ms)) # live preview every 600ms while speaking
-        self.interim_frame_counter = 0
-        self.base_threshold = 45.0
+        self.hangover_frames = max(1, int(550 / self.frame_ms))    # 550ms pause finalizes phrase cleanly
+        self.max_segment_frames = max(1, int(4500 / self.frame_ms)) # 4.5s max chunk (1 Whisper call per phrase)
+        self.min_segment_frames = max(1, int(360 / self.frame_ms))  # 360ms speech minimum
+        self.base_threshold = 85.0
         self.frames_in_segment = 0
         self.speech_frames = 0
         self.consecutive_speech_frames = 0
-        self.noise_floor = 25.0
+        self.noise_floor = 35.0
         self.last_rms = 0.0
 
     def _rms(self, frame: bytes) -> float:
@@ -775,10 +773,10 @@ class VADSegmenter:
             self.last_rms = rms
 
             # Only adapt noise floor on genuinely quiet background frames so YouTube speech doesn't raise the gate
-            if not self.speech_started and rms < 220.0:
+            if not self.speech_started and rms < 250.0:
                 self.noise_floor = 0.92 * self.noise_floor + 0.08 * rms
 
-            threshold = max(self.base_threshold, min(180.0, self.noise_floor * 1.7))
+            threshold = max(self.base_threshold, min(220.0, self.noise_floor * 1.8))
 
             if rms > threshold:
                 self.consecutive_speech_frames += 1
@@ -787,7 +785,6 @@ class VADSegmenter:
                     self.frames_in_segment = 0
                     self.speech_frames = 0
                     self.silence_frames = 0
-                    self.interim_frame_counter = 0
                     self.segment.extend(self.pre_roll)
                 if self.consecutive_speech_frames >= 2 or rms > threshold * 1.4:
                     self.silence_frames = 0
@@ -796,10 +793,6 @@ class VADSegmenter:
                 self.speech_frames += 1
                 self.segment.extend(frame)
                 self.frames_in_segment += 1
-                self.interim_frame_counter += 1
-                if self.interim_frame_counter >= self.interim_emit_frames and len(self.segment) >= 8000:
-                    segments.append(("interim", bytes(self.segment)))
-                    self.interim_frame_counter = 0
             elif self.speech_started:
                 self.consecutive_speech_frames = 0
                 self.silence_frames += 1
@@ -824,7 +817,6 @@ class VADSegmenter:
                     self.silence_frames = 0
                     self.frames_in_segment = 0
                     self.speech_frames = 0
-                    self.interim_frame_counter = 0
 
         return segments
 
@@ -968,7 +960,6 @@ class GroqWhisperSTT(STTEngine):
         self.vad_segmenter.silence_frames = 0
         self.vad_segmenter.frames_in_segment = 0
         self.vad_segmenter.speech_frames = 0
-        self.vad_segmenter.interim_frame_counter = 0
         while not self.segment_queue.empty():
             try:
                 self.segment_queue.get_nowait()
@@ -1045,8 +1036,8 @@ class GroqWhisperSTT(STTEngine):
                     err_str = str(model_err)
                     last_err = model_err
                     if "429" in err_str or "rate limit" in err_str.lower() or "401" in err_str:
-                        self._whisper_cooldowns[(k, w_model)] = time.time() + 60.0
-                        logger.warning(f"Whisper error on Key #{idx + 1} ({w_model}); rotating to next key/model.")
+                        self._whisper_cooldowns[(k, w_model)] = time.time() + 18.0
+                        logger.warning(f"Whisper error on Key #{idx + 1} ({w_model}); cooling down 18s and rotating.")
                         continue
                     raise
 
