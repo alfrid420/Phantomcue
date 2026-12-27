@@ -1349,6 +1349,12 @@ document.getElementById("btnClose").addEventListener("click", () => {
 });
 
 document.getElementById("btnHide").addEventListener("click", () => {
+  // Clear the live question box when hiding the window
+  const liveQuestion = document.getElementById("liveQuestion");
+  if (liveQuestion) {
+    liveQuestion.textContent = "Listening for interviewer audio...";
+    liveQuestion.classList.remove("transcribing");
+  }
   if (window.phantomCue) window.phantomCue.hideWindow();
 });
 
