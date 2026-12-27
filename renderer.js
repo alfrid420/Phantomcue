@@ -41,8 +41,10 @@ const WS_BASE = "ws://127.0.0.1:8000/ws/copilot";
 
 // DOM Elements
 const tabLive = document.getElementById("tabLive");
+const tabProject = document.getElementById("tabProject");
 const tabSetup = document.getElementById("tabSetup");
 const viewLive = document.getElementById("viewLive");
+const viewProject = document.getElementById("viewProject");
 const viewSetup = document.getElementById("viewSetup");
 
 const btnStartCopilot = document.getElementById("btnStartCopilot");
@@ -88,6 +90,11 @@ const modelSelect = document.getElementById("modelSelect");
 const resumeFileInput = document.getElementById("resumeFileInput");
 const btnBrowseResume = document.getElementById("btnBrowseResume");
 const resumeStatus = document.getElementById("resumeStatus");
+const projectFileInput = document.getElementById("projectFileInput");
+const btnBrowseProject = document.getElementById("btnBrowseProject");
+const btnClearProject = document.getElementById("btnClearProject");
+const projectStatus = document.getElementById("projectStatus");
+const projectPreview = document.getElementById("projectPreview");
 const jobDescriptionInput = document.getElementById("jobDescriptionInput");
 const whisperKeyInput1 = document.getElementById("whisperKeyInput1");
 const whisperKeyInput2 = document.getElementById("whisperKeyInput2");
@@ -181,6 +188,7 @@ document.addEventListener("DOMContentLoaded", async () => {
   updateMicDropdownVisibility();
 
   tabLive.addEventListener("click", () => switchTab("live"));
+  if (tabProject) tabProject.addEventListener("click", () => switchTab("project"));
   tabSetup.addEventListener("click", () => switchTab("setup"));
 
   // Switch audio source immediately on dropdown change
@@ -365,16 +373,15 @@ function updateEngineBadge() {
 }
 
 function switchTab(tabName) {
-  if (tabName === "live") {
-    tabLive.classList.add("active");
-    tabSetup.classList.remove("active");
-    viewLive.style.display = "flex";
-    viewSetup.style.display = "none";
-  } else {
-    tabSetup.classList.add("active");
-    tabLive.classList.remove("active");
-    viewLive.style.display = "none";
-    viewSetup.style.display = "flex";
+  tabLive.classList.toggle("active", tabName === "live");
+  if (tabProject) tabProject.classList.toggle("active", tabName === "project");
+  tabSetup.classList.toggle("active", tabName === "setup");
+
+  viewLive.style.display = tabName === "live" ? "flex" : "none";
+  if (viewProject) viewProject.style.display = tabName === "project" ? "flex" : "none";
+  viewSetup.style.display = tabName === "setup" ? "flex" : "none";
+
+  if (tabName === "setup") {
     fetchActiveGroqModels();
   }
 }
@@ -402,6 +409,11 @@ async function checkBackendHealth() {
         if (entList.length > 0) {
           resumeStatus.textContent += ` | ${entList.join(" • ")}`;
         }
+      }
+      if (data.has_project && projectStatus) {
+        const nameLabel = data.project_filename ? `"${data.project_filename}" ` : "";
+        projectStatus.textContent = `✅ Project PDF active ${nameLabel}(${data.project_length} chars)`;
+        projectStatus.style.color = "#34d399";
       }
       if (data.stt_engine) {
         currentEngine = data.stt_engine;
@@ -472,6 +484,85 @@ async function sendResumeFormData(formData, fileName) {
     resumeStatus.textContent = `❌ Error: ${err.message}`;
     resumeStatus.style.color = "#f87171";
   }
+}
+
+// -------------------------------------------------------------
+// Project / Hackathon PDF Upload Actions
+// -------------------------------------------------------------
+if (btnBrowseProject) {
+  btnBrowseProject.addEventListener("click", async () => {
+    if (window.phantomCue && window.phantomCue.selectResumeFile) {
+      const fileResult = await window.phantomCue.selectResumeFile();
+      if (fileResult) uploadProjectData(fileResult);
+    } else if (projectFileInput) {
+      projectFileInput.click();
+    }
+  });
+}
+
+if (projectFileInput) {
+  projectFileInput.addEventListener("change", (e) => {
+    if (e.target.files && e.target.files[0]) {
+      const file = e.target.files[0];
+      const formData = new FormData();
+      formData.append("file", file);
+      sendProjectFormData(formData, file.name);
+    }
+  });
+}
+
+async function uploadProjectData(fileResult) {
+  if (projectStatus) {
+    projectStatus.textContent = `Uploading ${fileResult.name}...`;
+    projectStatus.style.color = "#38bdf8";
+  }
+  const byteChars = atob(fileResult.data);
+  const byteNumbers = new Array(byteChars.length);
+  for (let i = 0; i < byteChars.length; i++) byteNumbers[i] = byteChars.charCodeAt(i);
+  const byteArray = new Uint8Array(byteNumbers);
+  const blob = new Blob([byteArray], { type: fileResult.isPdf ? "application/pdf" : "text/plain" });
+
+  const formData = new FormData();
+  formData.append("file", blob, fileResult.name);
+  sendProjectFormData(formData, fileResult.name);
+}
+
+async function sendProjectFormData(formData, fileName) {
+  try {
+    const res = await fetch(`${API_BASE}/api/upload-project`, { method: "POST", body: formData });
+    const result = await res.json();
+    if (res.ok) {
+      if (projectStatus) {
+        projectStatus.textContent = `✅ Loaded "${fileName}" (${result.characters_extracted} chars)`;
+        projectStatus.style.color = "#34d399";
+      }
+      if (projectPreview && result.preview) {
+        projectPreview.value = result.preview;
+      }
+    } else if (projectStatus) {
+      projectStatus.textContent = `❌ ${result.detail || "Upload failed"}`;
+      projectStatus.style.color = "#f87171";
+    }
+  } catch (err) {
+    if (projectStatus) {
+      projectStatus.textContent = `❌ Error: ${err.message}`;
+      projectStatus.style.color = "#f87171";
+    }
+  }
+}
+
+if (btnClearProject) {
+  btnClearProject.addEventListener("click", async () => {
+    try {
+      await fetch(`${API_BASE}/api/project`, { method: "DELETE" });
+    } catch (_) {}
+    if (projectStatus) {
+      projectStatus.textContent = "No project PDF loaded yet.";
+      projectStatus.style.color = "#94a3b8";
+    }
+    if (projectPreview) projectPreview.value = "";
+    if (projectFileInput) projectFileInput.value = "";
+  });
 }
 
 btnSaveSetup.addEventListener("click", async () => {

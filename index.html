@@ -17,6 +17,7 @@
         </div>
         <div class="nav-tabs">
           <button class="tab-btn active" id="tabLive">Live</button>
+          <button class="tab-btn" id="tabProject">Project PDF</button>
           <button class="tab-btn" id="tabSetup">Resume &amp; Setup</button>
         </div>
       </div>
@@ -111,6 +112,29 @@
         <input type="text" class="input-field" id="manualQuestionInput" placeholder="Type or paste a question &amp; press Enter...">
         <button class="btn-action btn-answer" id="btnAskManual">Ask</button>
       </footer>
+    </main>
+
+    <!-- PROJECT / HACKATHON PDF VIEW -->
+    <main class="view-content" id="viewProject" style="display: none;">
+      <div class="setup-container">
+        <div class="setup-group">
+          <label class="setup-label">Hackathon / Project Walkthrough PDF (or TXT/MD)</label>
+          <p style="font-size: 11px; color: #94a3b8; margin: 2px 0 8px 0; line-height: 1.4;">
+            Upload a PDF describing your project (architecture, tech stack, features, challenges, demo flow). The AI will read this PDF and answer walkthrough questions directly from it.
+          </p>
+          <div class="file-row" style="gap: 8px; flex-wrap: wrap;">
+            <button class="btn-upload" id="btnBrowseProject">📁 Upload Project PDF</button>
+            <button class="btn-action btn-clear" id="btnClearProject" title="Clear uploaded project PDF" style="padding: 6px 10px;">🗑️ Clear</button>
+            <input type="file" id="projectFileInput" accept=".pdf,.txt,.md" style="display: none;">
+            <span id="projectStatus" style="font-size: 11px; color: #94a3b8;">No project PDF loaded yet.</span>
+          </div>
+        </div>
+
+        <div class="setup-group">
+          <label class="setup-label">Extracted Project Preview (Read by AI)</label>
+          <textarea class="textarea-field" id="projectPreview" rows="8" readonly placeholder="Once you upload your Project PDF, a preview of what the AI read will appear here..."></textarea>
+        </div>
+      </div>
     </main>
 
     <!-- SETUP & RESUME / JD CONFIGURATION VIEW -->

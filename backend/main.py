@@ -191,6 +191,8 @@ class CopilotContext:
         self.job_description: str = ""
         self.target_role: str = ""
         self.additional_info: str = ""
+        self.project_text: str = ""
+        self.project_filename: str = ""
         self.groq_api_key: str = clean_api_key(os.getenv("GROQ_API_KEY", ""))
         self.groq_api_keys: List[str] = []
         self.whisper_api_keys: List[str] = []
@@ -251,6 +253,8 @@ class CopilotContext:
             self.job_description = data.get("job_description", "") or ""
             self.target_role = data.get("target_role", "") or ""
             self.additional_info = data.get("additional_info", "") or ""
+            self.project_text = data.get("project_text", "") or ""
+            self.project_filename = data.get("project_filename", "") or ""
             if not self.groq_api_key and data.get("groq_api_key"):
                 self.groq_api_key = clean_api_key(data.get("groq_api_key"))
             saved_keys = data.get("groq_api_keys") or []
@@ -281,6 +285,8 @@ class CopilotContext:
                 "job_description": self.job_description,
                 "target_role": self.target_role,
                 "additional_info": self.additional_info,
+                "project_text": self.project_text,
+                "project_filename": self.project_filename,
                 "groq_api_key": self.groq_api_key,
                 "groq_api_keys": self.groq_api_keys,
                 "whisper_api_keys": self.whisper_api_keys,
@@ -304,6 +310,8 @@ class ContextUpdate(BaseModel):
     job_description: Optional[str] = None
     target_role: Optional[str] = None
     additional_info: Optional[str] = None
+    project_text: Optional[str] = None
+    project_filename: Optional[str] = None
     groq_api_key: Optional[str] = None
     groq_api_keys: Optional[List[str]] = None
     whisper_api_keys: Optional[List[str]] = None
@@ -324,6 +332,9 @@ async def get_status():
         "resume_length": len(context.resume_text),
         "resume_entities": context.resume_entities,
         "has_job_description": bool(context.job_description),
+        "has_project": bool(context.project_text),
+        "project_length": len(context.project_text),
+        "project_filename": context.project_filename,
         "has_groq_key": bool(context.get_groq_key_pool()),
         "groq_keys_count": len(context.get_groq_key_pool()),
         "whisper_keys_count": len(context.get_whisper_key_pool()),
@@ -347,32 +358,38 @@ async def get_models():
         return {"models": ["llama-3.1-8b-instant"]}
 
 
+async def _extract_upload_text(file: UploadFile) -> str:
+    """Extract plain text from an uploaded PDF, TXT, or Markdown file."""
+    content = await file.read()
+    if len(content) == 0:
+        raise HTTPException(status_code=400, detail="Empty file uploaded.")
+    if len(content) > 10 * 1024 * 1024:
+        raise HTTPException(status_code=400, detail="File too large (max 10MB).")
+
+    extracted_text = ""
+    filename = (file.filename or "").lower()
+    if filename.endswith(".pdf"):
+        try:
+            pdf_reader = pypdf.PdfReader(io.BytesIO(content))
+            for page in pdf_reader.pages:
+                text = page.extract_text()
+                if text:
+                    extracted_text += text + "\n"
+        except Exception as e:
+            raise HTTPException(status_code=400, detail=f"PDF parse error: {str(e)}")
+    else:
+        extracted_text = content.decode("utf-8", errors="ignore")
+
+    extracted_text = extracted_text.strip()
+    if not extracted_text:
+        raise HTTPException(status_code=400, detail="Could not extract text from file. Try a text-based PDF or TXT file.")
+    return extracted_text
+
+
 @app.post("/api/upload-resume")
 async def upload_resume(file: UploadFile = File(...)):
     try:
-        content = await file.read()
-        if len(content) == 0:
-            raise HTTPException(status_code=400, detail="Empty file uploaded.")
-        if len(content) > 10 * 1024 * 1024:
-            raise HTTPException(status_code=400, detail="File too large (max 10MB).")
-
-        extracted_text = ""
-        if file.filename.lower().endswith(".pdf"):
-            try:
-                pdf_reader = pypdf.PdfReader(io.BytesIO(content))
-                for page in pdf_reader.pages:
-                    text = page.extract_text()
-                    if text:
-                        extracted_text += text + "\n"
-            except Exception as e:
-                raise HTTPException(status_code=400, detail=f"PDF parse error: {str(e)}")
-        else:
-            extracted_text = content.decode("utf-8", errors="ignore")
-
-        extracted_text = extracted_text.strip()
-        if not extracted_text:
-            raise HTTPException(status_code=400, detail="Could not extract text from file. Try a text-based PDF or TXT file.")
-
+        extracted_text = await _extract_upload_text(file)
         context.resume_text = extracted_text
 
         # Extract structured entities from resume
@@ -401,6 +418,35 @@ async def upload_resume(file: UploadFile = File(...)):
         raise
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
+
+
+@app.post("/api/upload-project")
+async def upload_project(file: UploadFile = File(...)):
+    """Upload a hackathon/project PDF or TXT/MD file for project walkthrough interviews."""
+    try:
+        extracted_text = await _extract_upload_text(file)
+        context.project_text = extracted_text[:18000]
+        context.project_filename = file.filename or "project.pdf"
+        context.save_state()
+        logger.info(f"Project PDF uploaded ({len(context.project_text)} chars): {context.project_filename}")
+        return {
+            "status": "success",
+            "filename": context.project_filename,
+            "characters_extracted": len(context.project_text),
+            "preview": context.project_text[:500] + ("..." if len(context.project_text) > 500 else ""),
+        }
+    except HTTPException:
+        raise
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+@app.delete("/api/project")
+async def clear_project():
+    context.project_text = ""
+    context.project_filename = ""
+    context.save_state()
+    return {"status": "cleared"}
 
 
 @app.post("/api/test-groq-key")
@@ -489,7 +535,7 @@ HOW TO SOUND 100% LIKE A REAL HUMAN TALKING:
    - Use short, clear spoken sentences mixed with natural flow.
    - Do NOT cram every buzzword into one stiff sentence.
    - STRICTLY BANNED AI/ROBOTIC WORDS: "leverage", "delve", "testament", "orchestrate", "tapestry", "in summary", "moreover", "adept", "furthermore", "fostering", "comprehensive", "robust", "seamless", "game-changer", "synergy", "paradigm", "holistic", "cutting-edge", "spearheaded", "utilize", "utilized". Say "used" instead of "utilized", "built" instead of "spearheaded", "smooth" instead of "seamless".
-4. Ground every answer in MY ACTUAL RESUME below (real projects, tools, companies, metrics) and align it to the Target Role and Job Description. Don't invent fake employers or fake metrics that aren't in the resume. If the question asks about something not on my resume, be honest and pivot naturally to the closest real thing I've built.
+4. Ground every answer in MY ACTUAL PROJECT DETAILS (when a Project PDF is uploaded) and MY ACTUAL RESUME below (real projects, architecture, tools, companies, metrics), aligned to the Target Role and Job Description. For project/hackathon walkthrough questions, prioritize exact facts, tech stack, and design decisions from the uploaded Project PDF. Don't invent fake employers or fake metrics that aren't in the uploaded documents. If the question asks about something not covered, be honest and pivot naturally to the closest real thing I've built.
 5. Output ONE clean, easy-to-read spoken paragraph (or two short paragraphs max). No bullet lists or numbered lists.
 6. {tone_directives}
 
@@ -505,6 +551,9 @@ Companies: {", ".join(context.resume_entities.get("companies", [])) or "None det
 Roles/Titles: {", ".join(context.resume_entities.get("roles", [])) or "None detected"}
 Technologies: {", ".join(context.resume_entities.get("technologies", [])) or "None detected"}
 Education: {", ".join(context.resume_entities.get("education", [])) or "None detected"}
+
+--- MY PROJECT / HACKATHON DETAILS (UPLOADED PROJECT PDF) ---
+{context.project_text or "No project PDF uploaded."}
 
 --- TARGET JOB DESCRIPTION ---
 {context.job_description or "General technical interview."}
