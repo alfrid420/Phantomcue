@@ -116,6 +116,9 @@ def get_live_groq_models(client: Groq) -> List[str]:
         priority = [
             "llama-3.3-70b-versatile",
             "llama-3.1-8b-instant",
+            "qwen/qwen3.8-27b",
+            "openai/gpt-oss-120b",
+            "openai/gpt-oss-20b",
             "meta-llama/llama-4-scout-17b-16e-instruct",
             "qwen/qwen3-32b",
             "llama3-70b-8192",
@@ -156,6 +159,9 @@ async def get_live_groq_models_async(async_client: AsyncGroq, cache_key: str = "
         priority = [
             "llama-3.3-70b-versatile",
             "llama-3.1-8b-instant",
+            "qwen/qwen3.8-27b",
+            "openai/gpt-oss-120b",
+            "openai/gpt-oss-20b",
             "meta-llama/llama-4-scout-17b-16e-instruct",
             "qwen/qwen3-32b",
             "llama3-70b-8192",
@@ -865,6 +871,7 @@ async def stream_groq_vision_answer(
     ordered_key_indices = [(start_idx + offset) % n_keys for offset in range(n_keys)]
 
     preferred_vision_models = [
+        "qwen/qwen3.8-27b",
         "meta-llama/llama-4-scout-17b-16e-instruct",
         "meta-llama/llama-4-maverick-17b-128e-instruct",
     ]
@@ -878,10 +885,11 @@ async def stream_groq_vision_answer(
 
         candidate_models = [m for m in preferred_vision_models if m in live_models]
         for m in live_models:
-            if ("llama-4" in m.lower() or "vision" in m.lower()) and m not in candidate_models:
+            ml = m.lower()
+            if ("qwen3.8" in ml or "llama-4" in ml or "vision" in ml) and m not in candidate_models:
                 candidate_models.append(m)
         if not candidate_models:
-            candidate_models = preferred_vision_models
+            candidate_models = ["qwen/qwen3.8-27b"]
 
         for model_name in candidate_models:
             if now < context.llm_cooldowns.get((api_key, model_name), 0.0):
