@@ -40,7 +40,7 @@ jobs:
       - name: Install Node dependencies & build Windows installer
         run: |
           npm install
-          npx electron-builder --win
+          npx electron-builder --win --publish never
 
       - name: Publish GitHub Release
         uses: softprops/action-gh-release@v2
