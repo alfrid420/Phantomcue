@@ -267,8 +267,9 @@ function registerGlobalHotkeys() {
     else mainWindow.show();
   });
 
-  // Toggle Click-Through (Pass) mode ON/OFF (Alt+Shift+C, Alt+Shift+P, and Ctrl+Shift+P)
+  // Toggle Click-Through (Pass) mode ON/OFF (Numpad 3, Alt+Shift+C, Alt+Shift+P, and Ctrl+Shift+P)
   const togglePass = () => applyClickThrough(!isClickThrough);
+  safeRegisterShortcut('num3', togglePass);
   safeRegisterShortcut('Alt+Shift+C', togglePass);
   safeRegisterShortcut('Alt+Shift+P', togglePass);
   safeRegisterShortcut('CommandOrControl+Shift+P', togglePass);

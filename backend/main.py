@@ -836,7 +836,7 @@ class VADSegmenter:
         self.hangover_frames = max(1, int(360 / self.frame_ms))    # 360ms pause finalizes phrase fast
         self.max_segment_frames = max(1, int(2400 / self.frame_ms)) # 2.4s max chunk so text appears quickly
         self.min_segment_frames = max(1, int(300 / self.frame_ms))  # 300ms speech minimum
-        self.interim_interval_frames = max(1, int(800 / self.frame_ms))  # live preview every 800ms while speaking
+        self.interim_interval_frames = max(1, int(600 / self.frame_ms))  # live preview every 600ms while speaking
         self.next_interim_frame = self.interim_interval_frames
         self.base_threshold = 50.0
         self.frames_in_segment = 0
@@ -1024,7 +1024,7 @@ class GroqWhisperSTT(STTEngine):
         for seg_type, segment in segments:
             if seg_type == "interim":
                 # Run live interim preview in parallel (never blocks final queue)
-                min_gap = 0.7 if len(self.context.get_whisper_key_pool()) >= 2 else 1.8
+                min_gap = 0.5 if len(self.context.get_whisper_key_pool()) >= 2 else 1.5
                 if (now - self._last_interim_time) >= min_gap and (self._interim_task is None or self._interim_task.done()):
                     self._last_interim_time = now
                     self._interim_task = asyncio.create_task(
@@ -1172,7 +1172,7 @@ class GroqWhisperSTT(STTEngine):
                         file=("audio.wav", wav_bytes),
                         model=w_model,
                         prompt="Technical job interview question or conversation in English.",
-                        response_format="verbose_json",
+                        response_format="text" if is_interim else "verbose_json",
                         temperature=0.0,
                         language="en",
                     )
@@ -1218,10 +1218,10 @@ class GroqWhisperSTT(STTEngine):
                             no_speech_probs.append(float(nsp))
                         if alp is not None:
                             avg_logprobs.append(float(alp))
-                    if no_speech_probs and all(p > 0.72 for p in no_speech_probs):
+                    if no_speech_probs and all(p > 0.85 for p in no_speech_probs):
                         logger.info(f"[Whisper Dropped] High no_speech_prob={no_speech_probs}: {text}")
                         return
-                    if avg_logprobs and all(lp < -1.15 for lp in avg_logprobs):
+                    if avg_logprobs and all(lp < -1.6 for lp in avg_logprobs):
                         logger.info(f"[Whisper Dropped] Low avg_logprob={avg_logprobs}: {text}")
                         return
 
