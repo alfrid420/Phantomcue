@@ -236,9 +236,9 @@ function applyClickThrough(enable) {
   isClickThrough = Boolean(enable);
   if (!mainWindow) return;
   if (isClickThrough) {
-    mainWindow.setIgnoreMouseEvents(true, { forward: true });
+    mainWindow.setIgnoreMouseEvents(true);
   } else {
-    mainWindow.setIgnoreMouseEvents(false, { forward: false });
+    mainWindow.setIgnoreMouseEvents(false);
     clearWin32TransparentStyle(mainWindow);
   }
   mainWindow.webContents.send('status-update', { isClickThrough });
@@ -267,9 +267,10 @@ function registerGlobalHotkeys() {
     else mainWindow.show();
   });
 
-  // Toggle Click-Through (Pass) mode ON/OFF (Numpad 3, Alt+Shift+C, Alt+Shift+P, and Ctrl+Shift+P)
+  // Toggle Click-Through (Pass) mode ON/OFF (Numpad 3, Alt+Shift+3, Alt+Shift+C, Alt+Shift+P, Ctrl+Shift+P)
   const togglePass = () => applyClickThrough(!isClickThrough);
   safeRegisterShortcut('num3', togglePass);
+  safeRegisterShortcut('Alt+Shift+3', togglePass);
   safeRegisterShortcut('Alt+Shift+C', togglePass);
   safeRegisterShortcut('Alt+Shift+P', togglePass);
   safeRegisterShortcut('CommandOrControl+Shift+P', togglePass);
@@ -315,6 +316,15 @@ function registerGlobalHotkeys() {
   };
   safeRegisterShortcut('numdec', triggerClearQuestion);
   safeRegisterShortcut('Alt+Shift+D', triggerClearQuestion);
+
+  // Capture whole screen & solve coding/theoretical question (Numpad 9, Alt+Shift+S, Ctrl+Shift+S)
+  const triggerScreenSolve = () => {
+    if (!mainWindow) return;
+    mainWindow.webContents.send('solve-screen');
+  };
+  safeRegisterShortcut('num9', triggerScreenSolve);
+  safeRegisterShortcut('Alt+Shift+S', triggerScreenSolve);
+  safeRegisterShortcut('CommandOrControl+Shift+S', triggerScreenSolve);
 }
 
 function setupIPCHandlers() {
@@ -334,6 +344,26 @@ function setupIPCHandlers() {
   ipcMain.handle('reapply-stealth', () => {
     if (mainWindow) return applyWindowsStealthAffinity(mainWindow);
     return false;
+  });
+
+  ipcMain.handle('capture-screen', async () => {
+    try {
+      const primary = screen.getPrimaryDisplay();
+      const scale = primary.scaleFactor || 1;
+      const width = Math.min(1920, Math.round(primary.size.width * scale));
+      const height = Math.min(1080, Math.round(primary.size.height * scale));
+      const sources = await desktopCapturer.getSources({
+        types: ['screen'],
+        thumbnailSize: { width, height },
+      });
+      if (!sources || sources.length === 0) return null;
+      const primarySource =
+        sources.find((s) => String(s.display_id) === String(primary.id)) || sources[0];
+      return primarySource.thumbnail.toJPEG(85).toString('base64');
+    } catch (err) {
+      console.error('[PhantomCue] Screen capture failed:', err);
+      return null;
+    }
   });
 
   ipcMain.handle('select-resume-file', async () => {

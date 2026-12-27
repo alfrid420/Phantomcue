@@ -16,6 +16,9 @@ contextBridge.exposeInMainWorld('phantomCue', {
   // File dialog to browse resume PDF
   selectResumeFile: () => ipcRenderer.invoke('select-resume-file'),
 
+  // Capture whole screen (stealth overlay is excluded by SetWindowDisplayAffinity)
+  captureScreen: () => ipcRenderer.invoke('capture-screen'),
+
   // Event listener from main process
   onStatusUpdate: (callback) => {
     const handler = (event, data) => callback(data);
@@ -35,5 +38,12 @@ contextBridge.exposeInMainWorld('phantomCue', {
     const handler = () => callback();
     ipcRenderer.on('clear-question-box', handler);
     return () => ipcRenderer.removeListener('clear-question-box', handler);
+  },
+
+  // Capture screen & solve coding/theoretical question via Numpad 9 / Alt+Shift+S
+  onSolveScreen: (callback) => {
+    const handler = () => callback();
+    ipcRenderer.on('solve-screen', handler);
+    return () => ipcRenderer.removeListener('solve-screen', handler);
   }
 });

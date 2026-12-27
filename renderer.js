@@ -50,6 +50,7 @@ const viewSetup = document.getElementById("viewSetup");
 const btnStartCopilot = document.getElementById("btnStartCopilot");
 const btnStopCopilot = document.getElementById("btnStopCopilot");
 const btnSubmitQuestion = document.getElementById("btnSubmitQuestion");
+const btnScreenSolve = document.getElementById("btnScreenSolve");
 const btnClearCopilot = document.getElementById("btnClearCopilot");
 const liveIndicator = document.getElementById("liveIndicator");
 const statusMessage = document.getElementById("statusMessage");
@@ -1296,6 +1297,26 @@ window.addEventListener("keydown", (e) => {
     return;
   }
 
+  // Numpad 3 toggles Pass (Click-Through) ON/OFF even if NumLock is off
+  if ((e.code === "Numpad3" || (e.location === 3 && (e.key === "3" || e.key === "PageDown"))) && !isTyping) {
+    e.preventDefault();
+    e.stopPropagation();
+    const nextState = !isClickThru;
+    updateClickThroughUI(nextState);
+    if (window.phantomCue && window.phantomCue.setClickThrough) {
+      window.phantomCue.setClickThrough(nextState);
+    }
+    return;
+  }
+
+  // Numpad 9 triggers Screen Capture & Solve even if NumLock is off
+  if ((e.code === "Numpad9" || (e.location === 3 && (e.key === "9" || e.key === "PageUp"))) && !isTyping) {
+    e.preventDefault();
+    e.stopPropagation();
+    triggerScreenSolve();
+    return;
+  }
+
   if (e.key !== "Enter" && e.code !== "NumpadEnter") return;
   if (active && active.tagName === "TEXTAREA") return;
 
@@ -1438,5 +1459,58 @@ if (window.phantomCue && window.phantomCue.onSubmitCurrentQuestion) {
 if (window.phantomCue && window.phantomCue.onClearQuestionBox) {
   window.phantomCue.onClearQuestionBox(() => {
     clearQuestionBoxOnly();
+  });
+}
+
+async function triggerScreenSolve() {
+  if (!window.phantomCue || !window.phantomCue.captureScreen) {
+    statusMessage.textContent = "Screen capture is only available inside the desktop app.";
+    return;
+  }
+  if (!copilotSocket || copilotSocket.readyState !== WebSocket.OPEN) {
+    statusMessage.textContent = "Backend WebSocket not connected yet.";
+    return;
+  }
+
+  statusMessage.textContent = "📸 Capturing screen & analyzing question...";
+  const imageBase64 = await window.phantomCue.captureScreen();
+  if (!imageBase64) {
+    statusMessage.textContent = "❌ Could not capture screen.";
+    return;
+  }
+
+  resetWordStreamState();
+  isProcessing = true;
+  clearProcessingWatchdog();
+  processingWatchdog = setTimeout(() => {
+    resetWordStreamState();
+    isProcessing = false;
+  }, 35000);
+
+  answeredQuestion = "📸 Screen Capture Question";
+  currentAnswer = "";
+  if (liveQuestion) {
+    liveQuestion.textContent = "📸 Analyzing screen for coding / theory question...";
+    liveQuestion.classList.remove("transcribing");
+  }
+  liveAnswer.innerHTML = renderAnswerDisplay('<span class="cursor">● Reading screen & generating solution...</span>');
+
+  copilotSocket.send(JSON.stringify({
+    type: "solve_screen",
+    image_base64: imageBase64,
+    tone: currentTone
+  }));
+}
+
+if (btnScreenSolve) {
+  btnScreenSolve.addEventListener("click", () => {
+    btnScreenSolve.blur();
+    triggerScreenSolve();
+  });
+}
+
+if (window.phantomCue && window.phantomCue.onSolveScreen) {
+  window.phantomCue.onSolveScreen(() => {
+    triggerScreenSolve();
   });
 }

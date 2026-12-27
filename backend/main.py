@@ -813,6 +813,130 @@ async def stream_groq_answer(question: str, tone: str = "standard", websocket: O
     return last_error
 
 
+async def stream_groq_vision_answer(
+    image_base64: str,
+    tone: str = "standard",
+    websocket: Optional[WebSocket] = None,
+) -> str:
+    """Analyze a full-screen screenshot, locate the coding or theoretical question, and stream the answer."""
+    key_pool = context.get_llm_key_pool()
+    if not key_pool:
+        err_msg = "⚠️ Groq LLM API key is missing! Open Resume & Setup, enter your Groq LLM key, and click Save."
+        if websocket:
+            await websocket.send_json({"type": "error", "message": err_msg})
+        return err_msg
+
+    vision_prompt = f"""You are looking at a full-screen screenshot from a live technical interview, coding assessment, or online test.
+1. Find the active coding problem, multiple-choice question, or theoretical interview question on the screen (ignore browser tabs, taskbars, or sidebars).
+2. Adapt your answer to the question type:
+   - If it is a CODING question (LeetCode, HackerRank, IDE, algorithm, SQL, JavaScript, Python, etc.):
+     Provide the complete, clean, optimal working code inside a fenced code block (```python / ```cpp / ```java / ```js / ```sql as appropriate), followed by a brief 2-3 sentence spoken explanation and Time/Space complexity.
+   - If it is a MULTIPLE CHOICE question:
+     State the exact correct option first, followed by a concise 1-2 sentence explanation.
+   - If it is a THEORETICAL / SYSTEM DESIGN / INTERVIEW question:
+     Give a clear, natural, first-person spoken answer (using my Resume & Project PDF context below when relevant).
+3. Keep the tone {tone} — direct, accurate, and easy to read quickly.
+
+--- RESUME CONTEXT ---
+{context.resume_text[:3000] if context.resume_text else "None provided."}
+
+--- PROJECT PDF CONTEXT ---
+{context.project_text[:3000] if context.project_text else "None provided."}
+"""
+
+    messages = [
+        {
+            "role": "user",
+            "content": [
+                {"type": "text", "text": vision_prompt},
+                {
+                    "type": "image_url",
+                    "image_url": {"url": f"data:image/jpeg;base64,{image_base64}"},
+                },
+            ],
+        }
+    ]
+
+    if websocket:
+        await websocket.send_json({"type": "answer_start", "question": "📸 Screen Capture Question"})
+
+    n_keys = len(key_pool)
+    start_idx = context.active_llm_key_idx % n_keys
+    ordered_key_indices = [(start_idx + offset) % n_keys for offset in range(n_keys)]
+
+    preferred_vision_models = [
+        "meta-llama/llama-4-scout-17b-16e-instruct",
+        "meta-llama/llama-4-maverick-17b-128e-instruct",
+    ]
+    last_error = ""
+    now = time.time()
+
+    for key_idx in ordered_key_indices:
+        api_key = key_pool[key_idx]
+        async_client = get_async_groq_client(api_key)
+        live_models = await get_live_groq_models_async(async_client, api_key)
+
+        candidate_models = [m for m in preferred_vision_models if m in live_models]
+        for m in live_models:
+            if ("llama-4" in m.lower() or "vision" in m.lower()) and m not in candidate_models:
+                candidate_models.append(m)
+        if not candidate_models:
+            candidate_models = preferred_vision_models
+
+        for model_name in candidate_models:
+            if now < context.llm_cooldowns.get((api_key, model_name), 0.0):
+                continue
+
+            full_answer = ""
+            try:
+                logger.info(f"Streaming Screen Vision answer with Groq Key #{key_idx + 1}, model: {model_name}")
+                stream = await async_client.chat.completions.create(
+                    model=model_name,
+                    messages=messages,
+                    temperature=0.3,
+                    max_tokens=1100,
+                    stream=True,
+                )
+
+                async for chunk in stream:
+                    delta = chunk.choices[0].delta.content or ""
+                    if delta:
+                        full_answer += delta
+                        if websocket:
+                            await websocket.send_json({"type": "answer_chunk", "token": delta})
+                            await asyncio.sleep(0)
+
+                context.active_llm_key_idx = key_idx
+                context.history.append({"question": "📸 Screen Capture Question", "answer": full_answer})
+
+                if websocket:
+                    await websocket.send_json({
+                        "type": "answer_done",
+                        "full_answer": full_answer,
+                        "model_used": model_name,
+                        "key_used": key_idx + 1,
+                    })
+
+                context.last_answer_time = time.time()
+                return full_answer
+
+            except Exception as e:
+                err_str = str(e)
+                last_error = err_str
+                if "429" in err_str or "rate limit" in err_str.lower() or "401" in err_str:
+                    context.llm_cooldowns[(api_key, model_name)] = time.time() + 60.0
+                    logger.warning(f"Groq Vision Key #{key_idx + 1} ({model_name}) hit {err_str[:60]}; rotating...")
+                    if "401" in err_str:
+                        break
+                    continue
+                logger.warning(f"Groq Vision model {model_name} threw: {err_str}. Trying next vision model...")
+                continue
+
+    if websocket:
+        await websocket.send_json({"type": "error", "message": f"Screen Vision Error: {last_error}"})
+    return last_error
+
+
 # ---------------------------------------------------------
 # Fixed VAD-Based Audio Segmenter
 # Fixes:
@@ -1406,6 +1530,12 @@ async def copilot_websocket_endpoint(websocket: WebSocket):
                             await stt_engine.reset()
                         context.running_transcript = ""
                         asyncio.create_task(stream_groq_answer(q_text, tone=tone, websocket=websocket))
+
+                elif msg_type == "solve_screen":
+                    image_b64 = (data.get("image_base64") or "").strip()
+                    tone = data.get("tone", "standard")
+                    if image_b64:
+                        asyncio.create_task(stream_groq_vision_answer(image_b64, tone=tone, websocket=websocket))
 
                 elif msg_type == "clear":
                     if stt_engine:
