@@ -965,10 +965,10 @@ class VADSegmenter:
         self.pre_roll_max_bytes = int(sample_rate * 0.3) * 2
         self.speech_started = False
         self.silence_frames = 0
-        self.hangover_frames = max(1, int(360 / self.frame_ms))    # 360ms pause finalizes phrase fast
-        self.max_segment_frames = max(1, int(2400 / self.frame_ms)) # 2.4s max chunk so text appears quickly
+        self.hangover_frames = max(1, int(400 / self.frame_ms))    # 400ms pause finalizes phrase cleanly
+        self.max_segment_frames = max(1, int(3000 / self.frame_ms)) # 3.0s max chunk (fast & quota-friendly)
         self.min_segment_frames = max(1, int(300 / self.frame_ms))  # 300ms speech minimum
-        self.interim_interval_frames = max(1, int(600 / self.frame_ms))  # live preview every 600ms while speaking
+        self.interim_interval_frames = max(1, int(1200 / self.frame_ms))  # live preview every 1.2s while speaking
         self.next_interim_frame = self.interim_interval_frames
         self.base_threshold = 50.0
         self.frames_in_segment = 0
@@ -997,11 +997,11 @@ class VADSegmenter:
             rms = self._rms(frame)
             self.last_rms = rms
 
-            # Only adapt noise floor on genuinely quiet background frames so YouTube speech doesn't raise the gate
-            if not self.speech_started and rms < 250.0:
+            # Only adapt noise floor on genuinely quiet frames (<100 RMS) and cap threshold at 95 so soft speech is never missed
+            if not self.speech_started and rms < 100.0:
                 self.noise_floor = 0.92 * self.noise_floor + 0.08 * rms
 
-            threshold = max(self.base_threshold, min(220.0, self.noise_floor * 1.8))
+            threshold = max(self.base_threshold, min(95.0, self.noise_floor * 1.5))
 
             if rms > threshold:
                 self.consecutive_speech_frames += 1
@@ -1155,15 +1155,24 @@ class GroqWhisperSTT(STTEngine):
 
         for seg_type, segment in segments:
             if seg_type == "interim":
-                # Run live interim preview in parallel (never blocks final queue)
-                min_gap = 0.5 if len(self.context.get_whisper_key_pool()) >= 2 else 1.5
-                if (now - self._last_interim_time) >= min_gap and (self._interim_task is None or self._interim_task.done()):
+                # Run live interim preview only if queue is clear and no keys are in cooldown (never starve final!)
+                n_keys = len(self.context.get_whisper_key_pool())
+                min_gap = 1.1 if n_keys >= 2 else 2.2
+                any_cooling = any(now < until for until in self._whisper_cooldowns.values())
+                if (
+                    not any_cooling
+                    and self.segment_queue.empty()
+                    and (now - self._last_interim_time) >= min_gap
+                    and (self._interim_task is None or self._interim_task.done())
+                ):
                     self._last_interim_time = now
                     self._interim_task = asyncio.create_task(
                         self._transcribe_segment(segment, self._utterance_epoch, is_interim=True, seq_at_start=self._final_seq)
                     )
             else:
                 self._final_seq += 1
+                if self._interim_task and not self._interim_task.done():
+                    self._interim_task.cancel()
                 await self.segment_queue.put((self._utterance_epoch, "final", segment))
 
         is_active = self.vad_segmenter.speech_started or self._is_transcribing or not self.segment_queue.empty()
@@ -1370,8 +1379,8 @@ class GroqWhisperSTT(STTEngine):
                     })
                 else:
                     now = time.time()
-                    # Keep appending phrases of the same question until user presses Enter / Clear (15s window)
-                    if self.context.running_transcript and (now - self._last_transcript_time) <= 15.0:
+                    # Keep appending phrases of the same question until user presses Enter / Clear (25s window)
+                    if self.context.running_transcript and (now - self._last_transcript_time) <= 25.0:
                         self.context.running_transcript += " " + text
                     else:
                         self.context.running_transcript = text
