@@ -298,13 +298,22 @@ function registerGlobalHotkeys() {
   });
 
   // Force-submit current captured question to LLM:
-  // Register Alt+Shift+A (guaranteed on Windows) AND Shift+Super+A (Win+Shift+A if not OS-reserved)
+  // Register Alt+Shift+A (guaranteed on Windows), Ctrl+Enter, AND Win+Shift+A
   const triggerSubmit = () => {
     if (!mainWindow) return;
     mainWindow.webContents.send('submit-current-question');
   };
   safeRegisterShortcut('Alt+Shift+A', triggerSubmit);
+  safeRegisterShortcut('CommandOrControl+Return', triggerSubmit);
   safeRegisterShortcut('Shift+Super+A', triggerSubmit);
+
+  // Clear ONLY the live question bar (Numpad '.' / Delete key + Alt+Shift+D)
+  const triggerClearQuestion = () => {
+    if (!mainWindow) return;
+    mainWindow.webContents.send('clear-question-box');
+  };
+  safeRegisterShortcut('numdec', triggerClearQuestion);
+  safeRegisterShortcut('Alt+Shift+D', triggerClearQuestion);
 }
 
 function setupIPCHandlers() {

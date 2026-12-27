@@ -834,11 +834,11 @@ class VADSegmenter:
         self.speech_started = False
         self.silence_frames = 0
         self.hangover_frames = max(1, int(360 / self.frame_ms))    # 360ms pause finalizes phrase fast
-        self.max_segment_frames = max(1, int(2700 / self.frame_ms)) # 2.7s max chunk so text appears quickly
+        self.max_segment_frames = max(1, int(2400 / self.frame_ms)) # 2.4s max chunk so text appears quickly
         self.min_segment_frames = max(1, int(300 / self.frame_ms))  # 300ms speech minimum
-        self.interim_interval_frames = max(1, int(900 / self.frame_ms))  # live preview every 900ms while speaking
+        self.interim_interval_frames = max(1, int(800 / self.frame_ms))  # live preview every 800ms while speaking
         self.next_interim_frame = self.interim_interval_frames
-        self.base_threshold = 70.0
+        self.base_threshold = 50.0
         self.frames_in_segment = 0
         self.speech_frames = 0
         self.consecutive_speech_frames = 0
@@ -873,7 +873,7 @@ class VADSegmenter:
 
             if rms > threshold:
                 self.consecutive_speech_frames += 1
-                if not self.speech_started and (self.consecutive_speech_frames >= 3 or rms > threshold * 1.6):
+                if not self.speech_started and (self.consecutive_speech_frames >= 2 or rms > threshold * 1.5):
                     self.speech_started = True
                     self.frames_in_segment = 0
                     self.speech_frames = 0
@@ -1122,8 +1122,8 @@ class GroqWhisperSTT(STTEngine):
         if self.paused or epoch != self._utterance_epoch or len(pcm_data) < 6000:
             return
 
-        # Skip silent / low-energy hum chunks before hitting Whisper to prevent hallucinations & save quota
-        if self.vad_segmenter._rms(pcm_data) < 65.0:
+        # Skip dead-silence / low-energy hum chunks before hitting Whisper to prevent hallucinations & save quota
+        if self.vad_segmenter._rms(pcm_data) < 40.0:
             return
 
         key_pool = self.context.get_whisper_key_pool()

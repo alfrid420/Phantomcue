@@ -1262,12 +1262,41 @@ btnSubmitQuestion.addEventListener("click", () => {
   }
 });
 
-// Capture-phase Enter handler on Live tab: prevents <select> dropdowns or buttons from hijacking Enter
+function clearQuestionBoxOnly() {
+  if (autoSubmitTimer) {
+    clearTimeout(autoSubmitTimer);
+    autoSubmitTimer = null;
+  }
+  currentQuestion = "";
+  hasLiveTranscript = false;
+  if (liveQuestion) {
+    liveQuestion.textContent = "Listening for interviewer audio...";
+    liveQuestion.classList.remove("transcribing");
+  }
+  if (copilotSocket && copilotSocket.readyState === WebSocket.OPEN) {
+    copilotSocket.send(JSON.stringify({ type: "reset_transcript" }));
+  }
+}
+
+// Capture-phase Enter & Numpad '.' (Delete) handler on Live tab
 window.addEventListener("keydown", (e) => {
-  if (e.key !== "Enter") return;
   if (viewLive && viewLive.style.display === "none") return;
 
   const active = document.activeElement;
+  const isTyping = active && (active.tagName === "TEXTAREA" || active.tagName === "INPUT");
+
+  // Numpad '.' / Delete clears ONLY the question bar so audio captures fresh
+  const isNumpadDot =
+    e.code === "NumpadDecimal" ||
+    (e.location === 3 && (e.key === "Delete" || e.key === "." || e.key === "Decimal"));
+  if (isNumpadDot && !isTyping) {
+    e.preventDefault();
+    e.stopPropagation();
+    clearQuestionBoxOnly();
+    return;
+  }
+
+  if (e.key !== "Enter" && e.code !== "NumpadEnter") return;
   if (active && active.tagName === "TEXTAREA") return;
 
   e.preventDefault();
@@ -1403,5 +1432,11 @@ if (window.phantomCue && window.phantomCue.onSubmitCurrentQuestion) {
       submitQuestion(target.text);
       if (target.fromManual) manualQuestionInput.value = "";
     }
+  });
+}
+
+if (window.phantomCue && window.phantomCue.onClearQuestionBox) {
+  window.phantomCue.onClearQuestionBox(() => {
+    clearQuestionBoxOnly();
   });
 }
