@@ -1514,3 +1514,46 @@ if (window.phantomCue && window.phantomCue.onSolveScreen) {
     triggerScreenSolve();
   });
 }
+
+// -------------------------------------------------------------
+// In-App GitHub Auto-Updater UI
+// -------------------------------------------------------------
+const updateBanner = document.getElementById("updateBanner");
+const updateBannerText = document.getElementById("updateBannerText");
+const btnInstallUpdate = document.getElementById("btnInstallUpdate");
+let pendingUpdateInfo = null;
+
+if (window.phantomCue && window.phantomCue.onUpdateAvailable) {
+  window.phantomCue.onUpdateAvailable((info) => {
+    if (!info || !info.hasUpdate || !updateBanner) return;
+    pendingUpdateInfo = info;
+    if (updateBannerText) {
+      updateBannerText.textContent = `🚀 PhantomCue v${info.latestVersion} is available (you have v${info.currentVersion})`;
+    }
+    updateBanner.style.display = "flex";
+  });
+}
+
+if (window.phantomCue && window.phantomCue.onUpdateProgress) {
+  window.phantomCue.onUpdateProgress((data) => {
+    if (updateBannerText && data && data.status) {
+      updateBannerText.textContent = `⬇️ ${data.status}`;
+    }
+  });
+}
+
+if (btnInstallUpdate) {
+  btnInstallUpdate.addEventListener("click", async () => {
+    if (!pendingUpdateInfo || !window.phantomCue || !window.phantomCue.installUpdate) return;
+    btnInstallUpdate.disabled = true;
+    btnInstallUpdate.textContent = "Updating...";
+    const res = await window.phantomCue.installUpdate(pendingUpdateInfo.downloadUrl, pendingUpdateInfo.assetName);
+    if (!res || !res.ok) {
+      btnInstallUpdate.disabled = false;
+      btnInstallUpdate.textContent = "Retry Update";
+      if (updateBannerText) {
+        updateBannerText.textContent = `❌ Update failed: ${(res && res.error) || "Unknown error"}`;
+      }
+    }
+  });
+}

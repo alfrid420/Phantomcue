@@ -45,5 +45,19 @@ contextBridge.exposeInMainWorld('phantomCue', {
     const handler = () => callback();
     ipcRenderer.on('solve-screen', handler);
     return () => ipcRenderer.removeListener('solve-screen', handler);
+  },
+
+  // In-app GitHub auto-updater
+  checkForUpdates: () => ipcRenderer.invoke('check-for-updates'),
+  installUpdate: (downloadUrl, assetName) => ipcRenderer.invoke('install-update', { downloadUrl, assetName }),
+  onUpdateAvailable: (callback) => {
+    const handler = (event, info) => callback(info);
+    ipcRenderer.on('update-available', handler);
+    return () => ipcRenderer.removeListener('update-available', handler);
+  },
+  onUpdateProgress: (callback) => {
+    const handler = (event, data) => callback(data);
+    ipcRenderer.on('update-progress', handler);
+    return () => ipcRenderer.removeListener('update-progress', handler);
   }
 });

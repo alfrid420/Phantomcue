@@ -1,6 +1,6 @@
 {
   "name": "phantomcue",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "description": "PhantomCue - Stealth AI Interview Copilot for Windows",
   "main": "main.js",
   "scripts": {
@@ -64,7 +64,7 @@
           ]
         }
       ],
-      "artifactName": "PhantomCue-Setup-${version}.exe"
+      "artifactName": "PhantomCue-Setup.exe"
     },
     "nsis": {
       "oneClick": false,

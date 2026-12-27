@@ -7,9 +7,10 @@ It listens to the interviewer's audio, shows the question live on your screen, a
 
 ## Step 1: Download & Install (Windows 10/11)
 
-1. **[Download PhantomCue Setup (.exe)](https://github.com/alfrid420/Phantomcue/releases/latest/download/PhantomCue-Setup-1.0.0.exe)**
-2. Open the downloaded `PhantomCue-Setup-1.0.0.exe` file and follow the Next → Install steps.
+1. **[Download PhantomCue Setup (.exe)](https://github.com/alfrid420/Phantomcue/releases/latest/download/PhantomCue-Setup.exe)**
+2. Open the downloaded `PhantomCue-Setup.exe` file and follow the Next → Install steps.
 3. It will create a **PhantomCue** shortcut icon on your Desktop. Double-click it to open the app.
+4. **Auto-Updates:** Whenever a new version is published on GitHub, PhantomCue shows a green **Update Now** banner at the top — click it to download and install the update automatically.
 
 ---
 

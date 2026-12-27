@@ -7,6 +7,8 @@ const { app, BrowserWindow, protocol, session, desktopCapturer, globalShortcut, 
 const path = require('path');
 const { spawn, execSync } = require('child_process');
 const fs = require('fs');
+const https = require('https');
+const os = require('os');
 require('dotenv').config();
 
 // Register file:// as a secure scheme so Chromium allows getUserMedia & AudioWorklet
@@ -386,6 +388,122 @@ function setupIPCHandlers() {
     }
     return null;
   });
+
+  ipcMain.handle('check-for-updates', async () => {
+    return await checkForGitHubUpdate();
+  });
+
+  ipcMain.handle('install-update', async (event, { downloadUrl, assetName }) => {
+    if (!downloadUrl || !downloadUrl.startsWith('https://')) {
+      return { ok: false, error: 'Invalid update URL' };
+    }
+    try {
+      const safeName = path.basename(assetName || 'PhantomCue-Setup.exe').replace(/[^\w.\-]/g, '_');
+      const destPath = path.join(os.tmpdir(), safeName);
+      await downloadFileWithRedirects(downloadUrl, destPath, (percent) => {
+        if (mainWindow && !mainWindow.isDestroyed()) {
+          mainWindow.webContents.send('update-progress', { percent, status: `Downloading update... ${percent}%` });
+        }
+      });
+      if (mainWindow && !mainWindow.isDestroyed()) {
+        mainWindow.webContents.send('update-progress', { percent: 100, status: 'Launching installer...' });
+      }
+      const child = spawn(destPath, [], { detached: true, stdio: 'ignore' });
+      child.unref();
+      setTimeout(() => app.quit(), 800);
+      return { ok: true };
+    } catch (err) {
+      console.error('[PhantomCue] Update install failed:', err);
+      return { ok: false, error: err.message };
+    }
+  });
+}
+
+function compareSemver(a, b) {
+  const pa = String(a || '0.0.0').replace(/^v/i, '').split('.').map((n) => parseInt(n, 10) || 0);
+  const pb = String(b || '0.0.0').replace(/^v/i, '').split('.').map((n) => parseInt(n, 10) || 0);
+  for (let i = 0; i < 3; i++) {
+    const diff = (pa[i] || 0) - (pb[i] || 0);
+    if (diff !== 0) return diff;
+  }
+  return 0;
+}
+
+function fetchGitHubJson(url) {
+  return new Promise((resolve, reject) => {
+    const req = https.get(url, {
+      headers: { 'User-Agent': 'PhantomCue-Updater', Accept: 'application/vnd.github+json' },
+      timeout: 8000,
+    }, (res) => {
+      if (res.statusCode >= 300 && res.statusCode < 400 && res.headers.location) {
+        return resolve(fetchGitHubJson(res.headers.location));
+      }
+      if (res.statusCode !== 200) {
+        return reject(new Error(`GitHub API HTTP ${res.statusCode}`));
+      }
+      let raw = '';
+      res.on('data', (c) => { raw += c; });
+      res.on('end', () => {
+        try { resolve(JSON.parse(raw)); } catch (e) { reject(e); }
+      });
+    });
+    req.on('error', reject);
+    req.on('timeout', () => { req.destroy(new Error('Request timeout')); });
+  });
+}
+
+function downloadFileWithRedirects(url, destPath, onProgress, hops = 0) {
+  if (hops > 6) return Promise.reject(new Error('Too many redirects'));
+  return new Promise((resolve, reject) => {
+    https.get(url, { headers: { 'User-Agent': 'PhantomCue-Updater' } }, (res) => {
+      if (res.statusCode >= 300 && res.statusCode < 400 && res.headers.location) {
+        return resolve(downloadFileWithRedirects(res.headers.location, destPath, onProgress, hops + 1));
+      }
+      if (res.statusCode !== 200) {
+        return reject(new Error(`Download failed HTTP ${res.statusCode}`));
+      }
+      const total = parseInt(res.headers['content-length'] || '0', 10);
+      let downloaded = 0;
+      const file = fs.createWriteStream(destPath);
+      res.on('data', (chunk) => {
+        downloaded += chunk.length;
+        if (total > 0 && onProgress) {
+          onProgress(Math.min(99, Math.round((downloaded / total) * 100)));
+        }
+      });
+      res.pipe(file);
+      file.on('finish', () => file.close(() => resolve(destPath)));
+      file.on('error', (err) => {
+        try { fs.unlinkSync(destPath); } catch (_) {}
+        reject(err);
+      });
+    }).on('error', reject);
+  });
+}
+
+async function checkForGitHubUpdate() {
+  const currentVersion = app.getVersion();
+  try {
+    const release = await fetchGitHubJson('https://api.github.com/repos/alfrid420/Phantomcue/releases/latest');
+    const latestVersion = String(release.tag_name || '').replace(/^v/i, '');
+    const exeAsset = (release.assets || []).find((a) => a.name && a.name.toLowerCase().endsWith('.exe'));
+    const hasUpdate = Boolean(latestVersion && exeAsset && compareSemver(latestVersion, currentVersion) > 0);
+    const info = {
+      hasUpdate,
+      currentVersion,
+      latestVersion: latestVersion || currentVersion,
+      downloadUrl: exeAsset ? exeAsset.browser_download_url : '',
+      assetName: exeAsset ? exeAsset.name : 'PhantomCue-Setup.exe',
+      releaseUrl: release.html_url || 'https://github.com/alfrid420/Phantomcue/releases/latest',
+    };
+    if (hasUpdate && mainWindow && !mainWindow.isDestroyed()) {
+      mainWindow.webContents.send('update-available', info);
+    }
+    return info;
+  } catch (err) {
+    console.log('[PhantomCue] GitHub update check skipped:', err.message);
+    return { hasUpdate: false, currentVersion, error: err.message };
+  }
 }
 
 app.whenReady().then(async () => {
@@ -393,6 +511,7 @@ app.whenReady().then(async () => {
   setupIPCHandlers();
   await launchPythonBackend();
   createStealthWindow();
+  setTimeout(() => { checkForGitHubUpdate(); }, 3500);
   registerGlobalHotkeys();
 
   app.on('activate', () => {
