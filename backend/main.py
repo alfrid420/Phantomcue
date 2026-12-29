@@ -431,7 +431,7 @@ async def upload_project(file: UploadFile = File(...)):
     """Upload a hackathon/project PDF or TXT/MD file for project walkthrough interviews."""
     try:
         extracted_text = await _extract_upload_text(file)
-        context.project_text = extracted_text[:18000]
+        context.project_text = extracted_text[:120000]
         context.project_filename = file.filename or "project.pdf"
         context.save_state()
         logger.info(f"Project PDF uploaded ({len(context.project_text)} chars): {context.project_filename}")
@@ -522,7 +522,59 @@ async def update_context(data: ContextUpdate):
 # ---------------------------------------------------------
 # Human Conversational Prompt Engine
 # ---------------------------------------------------------
-def build_system_prompt(tone: str = "standard") -> str:
+def _select_relevant_project_context(project_text: str, question: str = "", max_chars: int = 16000) -> str:
+    """Return full project text when within budget, or overview + question-relevant chunks for large PDFs (40k-120k chars)."""
+    if not project_text:
+        return "No project PDF uploaded."
+    if len(project_text) <= max_chars:
+        return project_text
+
+    intro_len = 4000
+    intro = project_text[:intro_len]
+    remainder = project_text[intro_len:]
+
+    chunk_size = 1200
+    step = 1050
+    chunks: List[Tuple[int, str]] = []
+    for pos in range(0, len(remainder), step):
+        piece = remainder[pos:pos + chunk_size].strip()
+        if piece:
+            chunks.append((pos, piece))
+
+    stop_words = {
+        "what", "how", "why", "when", "where", "which", "who", "tell", "about",
+        "your", "you", "the", "and", "for", "with", "that", "this", "from",
+        "have", "has", "did", "does", "can", "could", "would", "explain", "project",
+    }
+    q_words = {
+        w for w in re.findall(r"[a-z0-9_+#.-]{2,}", (question or "").lower())
+        if w not in stop_words
+    }
+
+    scored: List[Tuple[int, int, str]] = []
+    for idx, (_, piece) in enumerate(chunks):
+        lowered = piece.lower()
+        score = sum(lowered.count(w) for w in q_words) if q_words else 0
+        scored.append((score, idx, piece))
+
+    scored.sort(key=lambda item: (-item[0], item[1]))
+    budget = max_chars - intro_len - 200
+    chosen: List[Tuple[int, str]] = []
+    used = 0
+    for _, idx, piece in scored:
+        if used + len(piece) + 10 > budget:
+            continue
+        chosen.append((idx, piece))
+        used += len(piece) + 10
+        if used >= budget * 0.92:
+            break
+
+    chosen.sort(key=lambda item: item[0])
+    body = "\n...\n".join(piece for _, piece in chosen)
+    return f"{intro}\n...\n{body}".strip()
+
+
+def build_system_prompt(tone: str = "standard", question: str = "") -> str:
     tone_directives = {
         "standard": "Keep it to about 3-5 natural spoken sentences (around 30-45 seconds if read out loud).",
         "concise": "Keep it super brief — 2-3 punchy spoken sentences (about 15-20 seconds out loud).",
@@ -559,7 +611,7 @@ Technologies: {", ".join(context.resume_entities.get("technologies", [])) or "No
 Education: {", ".join(context.resume_entities.get("education", [])) or "None detected"}
 
 --- MY PROJECT / HACKATHON DETAILS (UPLOADED PROJECT PDF) ---
-{context.project_text or "No project PDF uploaded."}
+{_select_relevant_project_context(context.project_text, question, max_chars=16000)}
 
 --- TARGET JOB DESCRIPTION ---
 {context.job_description or "General technical interview."}
@@ -729,7 +781,7 @@ async def stream_groq_answer(question: str, tone: str = "standard", websocket: O
             await websocket.send_json({"type": "error", "message": err_msg})
         return err_msg
 
-    system_prompt = build_system_prompt(tone)
+    system_prompt = build_system_prompt(tone, question=q_clean)
 
     # Treat every question as a fresh, distinct interaction so previous questions never bleed into new answers
     messages = [
@@ -847,7 +899,7 @@ async def stream_groq_vision_answer(
 {context.resume_text[:3000] if context.resume_text else "None provided."}
 
 --- PROJECT PDF CONTEXT ---
-{context.project_text[:3000] if context.project_text else "None provided."}
+{_select_relevant_project_context(context.project_text, "", max_chars=5000)}
 """
 
     messages = [

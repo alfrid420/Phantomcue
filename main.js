@@ -302,21 +302,23 @@ function registerGlobalHotkeys() {
   });
 
   // Force-submit current captured question to LLM:
-  // Register Alt+Shift+A (guaranteed on Windows), Ctrl+Enter, AND Win+Shift+A
+  // Register Alt+Shift+A, Ctrl+Enter, Alt+Enter, AND Win+Shift+A
   const triggerSubmit = () => {
     if (!mainWindow) return;
     mainWindow.webContents.send('submit-current-question');
   };
   safeRegisterShortcut('Alt+Shift+A', triggerSubmit);
   safeRegisterShortcut('CommandOrControl+Return', triggerSubmit);
+  safeRegisterShortcut('Alt+Return', triggerSubmit);
   safeRegisterShortcut('Shift+Super+A', triggerSubmit);
 
-  // Clear ONLY the live question bar (Numpad '.' / Delete key + Alt+Shift+D)
+  // Clear ONLY the live question bar (Numpad '.' / Delete key + Ctrl+Delete + Alt+Shift+D)
   const triggerClearQuestion = () => {
     if (!mainWindow) return;
     mainWindow.webContents.send('clear-question-box');
   };
   safeRegisterShortcut('numdec', triggerClearQuestion);
+  safeRegisterShortcut('CommandOrControl+Delete', triggerClearQuestion);
   safeRegisterShortcut('Alt+Shift+D', triggerClearQuestion);
 
   // Capture whole screen & solve coding/theoretical question (Numpad 9, Alt+Shift+S, Ctrl+Shift+S)

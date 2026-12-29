@@ -232,6 +232,7 @@ document.addEventListener("DOMContentLoaded", async () => {
         window.phantomCue.setOpacity(val);
       }
     });
+    opacitySlider.addEventListener("change", () => opacitySlider.blur());
     if (window.phantomCue && window.phantomCue.setOpacity) {
       window.phantomCue.setOpacity(parseFloat(opacitySlider.value) / 100);
     }
@@ -1284,7 +1285,11 @@ window.addEventListener("keydown", (e) => {
   if (viewLive && viewLive.style.display === "none") return;
 
   const active = document.activeElement;
-  const isTyping = active && (active.tagName === "TEXTAREA" || active.tagName === "INPUT");
+  const activeType = active && active.tagName === "INPUT" ? (active.type || "text").toLowerCase() : "";
+  const isTyping =
+    active &&
+    (active.tagName === "TEXTAREA" ||
+      (active.tagName === "INPUT" && ["text", "password", "search", "email", "url"].includes(activeType)));
 
   // Numpad '.' / Delete clears ONLY the question bar so audio captures fresh
   const isNumpadDot =
@@ -1416,11 +1421,14 @@ function updateClickThroughUI(enabled) {
   if (isClickThru) {
     btn.classList.add("click-through-active");
     btn.textContent = "🖱️ Pass: ON";
-    btn.title = "Click-through ON — press Alt+Shift+C (or Alt+Shift+P) to turn OFF";
+    btn.title = "Click-through ON — press Numpad 3 or Alt+Shift+C to turn OFF";
+    if (statusMessage) {
+      statusMessage.textContent = "🖱️ Pass: ON (click-through) — Ctrl+Enter: Answer | Numpad .: Clear | Numpad 3: Pass OFF";
+    }
   } else {
     btn.classList.remove("click-through-active");
     btn.textContent = "🖱️ Pass";
-    btn.title = "Toggle Click-Through (Alt+Shift+C / Alt+Shift+P)";
+    btn.title = "Toggle Click-Through (Numpad 3 / Alt+Shift+C)";
   }
 }
 
