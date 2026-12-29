@@ -372,11 +372,22 @@ function registerGlobalHotkeys() {
 
   // Native Win32 fallback so Numpad 3 and Numpad . never stop working after focus changes or long sessions
   startWin32NumpadFallback(togglePass, triggerClearQuestion);
+
+  // Periodically ensure global shortcuts remain registered if Windows/another app drops them
+  setInterval(() => {
+    if (!mainWindow || mainWindow.isDestroyed()) return;
+    if (!globalShortcut.isRegistered('num3')) safeRegisterShortcut('num3', togglePass);
+    if (!globalShortcut.isRegistered('numdec')) safeRegisterShortcut('numdec', triggerClearQuestion);
+  }, 15000);
 }
 
 function setupIPCHandlers() {
   ipcMain.on('set-click-through', (event, enable) => {
     applyClickThrough(enable);
+  });
+
+  ipcMain.on('toggle-click-through', () => {
+    applyClickThrough(!isClickThrough);
   });
 
   ipcMain.on('set-opacity', (event, val) => {

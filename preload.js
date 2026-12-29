@@ -8,6 +8,7 @@ const { contextBridge, ipcRenderer } = require('electron');
 contextBridge.exposeInMainWorld('phantomCue', {
   // Window & Stealth Controls
   setClickThrough: (enabled) => ipcRenderer.send('set-click-through', enabled),
+  toggleClickThrough: () => ipcRenderer.send('toggle-click-through'),
   setOpacity: (val) => ipcRenderer.send('set-opacity', val),
   hideWindow: () => ipcRenderer.send('hide-window'),
   closeWindow: () => ipcRenderer.send('close-window'),

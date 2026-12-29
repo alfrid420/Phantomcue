@@ -1302,14 +1302,12 @@ window.addEventListener("keydown", (e) => {
     return;
   }
 
-  // Numpad 3 toggles Pass (Click-Through) ON/OFF even if NumLock is off
+  // Numpad 3 toggles Pass (Click-Through) ON/OFF even if NumLock is off (handled via main.js single source of truth)
   if ((e.code === "Numpad3" || (e.location === 3 && (e.key === "3" || e.key === "PageDown"))) && !isTyping) {
     e.preventDefault();
     e.stopPropagation();
-    const nextState = !isClickThru;
-    updateClickThroughUI(nextState);
-    if (window.phantomCue && window.phantomCue.setClickThrough) {
-      window.phantomCue.setClickThrough(nextState);
+    if (e.key === "PageDown" && window.phantomCue && window.phantomCue.toggleClickThrough) {
+      window.phantomCue.toggleClickThrough();
     }
     return;
   }
