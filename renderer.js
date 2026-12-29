@@ -1339,9 +1339,14 @@ window.addEventListener("keydown", (e) => {
   }
 }, true);
 
+let lastQuestionSubmitAt = 0;
+
 function submitQuestion(questionText) {
   const cleanQ = questionText.trim();
   if (!cleanQ) return;
+  const now = Date.now();
+  if (now - lastQuestionSubmitAt < 350) return;
+  lastQuestionSubmitAt = now;
 
   if (autoSubmitTimer) {
     clearTimeout(autoSubmitTimer);
@@ -1454,6 +1459,7 @@ if (window.phantomCue && window.phantomCue.onStatusUpdate) {
 
 if (window.phantomCue && window.phantomCue.onSubmitCurrentQuestion) {
   window.phantomCue.onSubmitCurrentQuestion(() => {
+    if (viewLive && viewLive.style.display === "none") return;
     const target = getActiveQuestionToAnswer();
     if (target) {
       submitQuestion(target.text);

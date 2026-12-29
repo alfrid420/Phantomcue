@@ -242,6 +242,9 @@ function applyClickThrough(enable) {
   } else {
     mainWindow.setIgnoreMouseEvents(false);
     clearWin32TransparentStyle(mainWindow);
+    if (mainWindow.isVisible()) {
+      mainWindow.focus();
+    }
   }
   mainWindow.webContents.send('status-update', { isClickThrough });
   console.log(`[PhantomCue] Click-through mode: ${isClickThrough ? 'ON' : 'OFF'}`);
@@ -264,13 +267,14 @@ function safeRegisterShortcut(accelerator, handler) {
 
 let numpadPollTimer = null;
 
-function startWin32NumpadFallback(onNumpad3, onNumpadDot, onNumpad9, onNumpadPlus) {
+function startWin32NumpadFallback(onNumpad3, onNumpadDot, onNumpad9, onNumpadPlus, onEnterWhenActive) {
   if (process.platform !== 'win32') return;
   if (numpadPollTimer) clearInterval(numpadPollTimer);
   try {
     const koffi = require('koffi');
     const user32 = koffi.load('user32.dll');
     const GetAsyncKeyState = user32.func('int16 __stdcall GetAsyncKeyState(int32 vKey)');
+    const VK_RETURN = 0x0D;
     const VK_NUMPAD3 = 0x63;
     const VK_NUMPAD9 = 0x69;
     const VK_ADD = 0x6B;
@@ -279,6 +283,7 @@ function startWin32NumpadFallback(onNumpad3, onNumpadDot, onNumpad9, onNumpadPlu
     let prevDot = false;
     let prev9 = false;
     let prevPlus = false;
+    let prevEnter = false;
 
     numpadPollTimer = setInterval(() => {
       if (!mainWindow || mainWindow.isDestroyed()) return;
@@ -286,16 +291,21 @@ function startWin32NumpadFallback(onNumpad3, onNumpadDot, onNumpad9, onNumpadPlu
       const downDot = (GetAsyncKeyState(VK_DECIMAL) & 0x8000) !== 0;
       const down9 = (GetAsyncKeyState(VK_NUMPAD9) & 0x8000) !== 0;
       const downPlus = (GetAsyncKeyState(VK_ADD) & 0x8000) !== 0;
+      const downEnter = (GetAsyncKeyState(VK_RETURN) & 0x8000) !== 0;
       if (down3 && !prev3) onNumpad3();
       if (downDot && !prevDot) onNumpadDot();
       if (down9 && !prev9 && onNumpad9) onNumpad9();
       if (downPlus && !prevPlus && onNumpadPlus) onNumpadPlus();
+      if (downEnter && !prevEnter && onEnterWhenActive && !isClickThrough && mainWindow.isVisible()) {
+        onEnterWhenActive();
+      }
       prev3 = down3;
       prevDot = downDot;
       prev9 = down9;
       prevPlus = downPlus;
-    }, 60);
-    console.log('[PhantomCue] Win32 Numpad 3 / . / 9 / + key hook active.');
+      prevEnter = downEnter;
+    }, 45);
+    console.log('[PhantomCue] Win32 Enter (Pass OFF) / Numpad 3 / . / 9 / + hook active.');
   } catch (err) {
     console.warn('[PhantomCue] Win32 Numpad fallback unavailable:', err.message);
   }
@@ -306,6 +316,7 @@ function registerGlobalHotkeys() {
   let lastClearQuestionAt = 0;
   let lastScreenSolveAt = 0;
   let lastMuteToggleAt = 0;
+  let lastSubmitAt = 0;
 
   safeRegisterShortcut('Alt+Shift+H', () => {
     if (!mainWindow) return;
@@ -354,6 +365,9 @@ function registerGlobalHotkeys() {
   // Register Alt+Shift+A, Ctrl+Enter, Alt+Enter, AND Win+Shift+A
   const triggerSubmit = () => {
     if (!mainWindow) return;
+    const now = Date.now();
+    if (now - lastSubmitAt < 280) return;
+    lastSubmitAt = now;
     mainWindow.webContents.send('submit-current-question');
   };
   safeRegisterShortcut('Alt+Shift+A', triggerSubmit);
@@ -395,8 +409,8 @@ function registerGlobalHotkeys() {
   };
   safeRegisterShortcut('numadd', triggerMuteToggle);
 
-  // Native Win32 fallback so Numpad 3, ., 9, and + never stop working after focus changes or long sessions
-  startWin32NumpadFallback(togglePass, triggerClearQuestion, triggerScreenSolve, triggerMuteToggle);
+  // Native Win32 fallback so Enter (when Pass is OFF) and Numpad 3, ., 9, + always work even if mouse/focus is outside
+  startWin32NumpadFallback(togglePass, triggerClearQuestion, triggerScreenSolve, triggerMuteToggle, triggerSubmit);
 
   // Periodically ensure global shortcuts remain registered if Windows/another app drops them
   setInterval(() => {
