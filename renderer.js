@@ -1521,6 +1521,33 @@ if (window.phantomCue && window.phantomCue.onSolveScreen) {
   });
 }
 
+function toggleMicMute() {
+  if (!isListening) {
+    statusMessage.textContent = "Click Start first to begin capturing audio.";
+    return;
+  }
+  isAnsweringPaused = !isAnsweringPaused;
+  if (isAnsweringPaused) {
+    liveIndicator.classList.remove("pulsing");
+    statusMessage.textContent = "🔇 Mic / Audio Muted (press Numpad + to resume)";
+    if (copilotSocket && copilotSocket.readyState === WebSocket.OPEN) {
+      copilotSocket.send(JSON.stringify({ type: "pause_stt" }));
+    }
+  } else {
+    liveIndicator.classList.add("pulsing");
+    statusMessage.textContent = "🎙️ Mic / Audio Resumed — Listening...";
+    if (copilotSocket && copilotSocket.readyState === WebSocket.OPEN) {
+      copilotSocket.send(JSON.stringify({ type: "resume_stt" }));
+    }
+  }
+}
+
+if (window.phantomCue && window.phantomCue.onToggleMicMute) {
+  window.phantomCue.onToggleMicMute(() => {
+    toggleMicMute();
+  });
+}
+
 // -------------------------------------------------------------
 // In-App GitHub Auto-Updater UI
 // -------------------------------------------------------------

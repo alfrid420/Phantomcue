@@ -48,6 +48,13 @@ contextBridge.exposeInMainWorld('phantomCue', {
     return () => ipcRenderer.removeListener('solve-screen', handler);
   },
 
+  // Mute / Unmute audio capture via Numpad '+'
+  onToggleMicMute: (callback) => {
+    const handler = () => callback();
+    ipcRenderer.on('toggle-mic-mute', handler);
+    return () => ipcRenderer.removeListener('toggle-mic-mute', handler);
+  },
+
   // In-app GitHub auto-updater
   checkForUpdates: () => ipcRenderer.invoke('check-for-updates'),
   installUpdate: (downloadUrl, assetName) => ipcRenderer.invoke('install-update', { downloadUrl, assetName }),
