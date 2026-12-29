@@ -262,7 +262,39 @@ function safeRegisterShortcut(accelerator, handler) {
   }
 }
 
+let numpadPollTimer = null;
+
+function startWin32NumpadFallback(onNumpad3, onNumpadDot) {
+  if (process.platform !== 'win32') return;
+  if (numpadPollTimer) clearInterval(numpadPollTimer);
+  try {
+    const koffi = require('koffi');
+    const user32 = koffi.load('user32.dll');
+    const GetAsyncKeyState = user32.func('int16 __stdcall GetAsyncKeyState(int32 vKey)');
+    const VK_NUMPAD3 = 0x63;
+    const VK_DECIMAL = 0x6E;
+    let prev3 = false;
+    let prevDot = false;
+
+    numpadPollTimer = setInterval(() => {
+      if (!mainWindow || mainWindow.isDestroyed()) return;
+      const down3 = (GetAsyncKeyState(VK_NUMPAD3) & 0x8000) !== 0;
+      const downDot = (GetAsyncKeyState(VK_DECIMAL) & 0x8000) !== 0;
+      if (down3 && !prev3) onNumpad3();
+      if (downDot && !prevDot) onNumpadDot();
+      prev3 = down3;
+      prevDot = downDot;
+    }, 60);
+    console.log('[PhantomCue] Win32 Numpad 3 / Numpad . key hook active.');
+  } catch (err) {
+    console.warn('[PhantomCue] Win32 Numpad fallback unavailable:', err.message);
+  }
+}
+
 function registerGlobalHotkeys() {
+  let lastPassToggleAt = 0;
+  let lastClearQuestionAt = 0;
+
   safeRegisterShortcut('Alt+Shift+H', () => {
     if (!mainWindow) return;
     if (mainWindow.isVisible()) mainWindow.hide();
@@ -270,7 +302,12 @@ function registerGlobalHotkeys() {
   });
 
   // Toggle Click-Through (Pass) mode ON/OFF (Numpad 3, Alt+Shift+3, Alt+Shift+C, Alt+Shift+P, Ctrl+Shift+P)
-  const togglePass = () => applyClickThrough(!isClickThrough);
+  const togglePass = () => {
+    const now = Date.now();
+    if (now - lastPassToggleAt < 280) return;
+    lastPassToggleAt = now;
+    applyClickThrough(!isClickThrough);
+  };
   safeRegisterShortcut('num3', togglePass);
   safeRegisterShortcut('Alt+Shift+3', togglePass);
   safeRegisterShortcut('Alt+Shift+C', togglePass);
@@ -315,6 +352,9 @@ function registerGlobalHotkeys() {
   // Clear ONLY the live question bar (Numpad '.' / Delete key + Ctrl+Delete + Alt+Shift+D)
   const triggerClearQuestion = () => {
     if (!mainWindow) return;
+    const now = Date.now();
+    if (now - lastClearQuestionAt < 280) return;
+    lastClearQuestionAt = now;
     mainWindow.webContents.send('clear-question-box');
   };
   safeRegisterShortcut('numdec', triggerClearQuestion);
@@ -329,6 +369,9 @@ function registerGlobalHotkeys() {
   safeRegisterShortcut('num9', triggerScreenSolve);
   safeRegisterShortcut('Alt+Shift+S', triggerScreenSolve);
   safeRegisterShortcut('CommandOrControl+Shift+S', triggerScreenSolve);
+
+  // Native Win32 fallback so Numpad 3 and Numpad . never stop working after focus changes or long sessions
+  startWin32NumpadFallback(togglePass, triggerClearQuestion);
 }
 
 function setupIPCHandlers() {
@@ -522,6 +565,10 @@ app.whenReady().then(async () => {
 });
 
 app.on('will-quit', () => {
+  if (numpadPollTimer) {
+    clearInterval(numpadPollTimer);
+    numpadPollTimer = null;
+  }
   globalShortcut.unregisterAll();
   if (pythonProcess) {
     try {
