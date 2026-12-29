@@ -264,7 +264,7 @@ function safeRegisterShortcut(accelerator, handler) {
 
 let numpadPollTimer = null;
 
-function startWin32NumpadFallback(onNumpad3, onNumpadDot) {
+function startWin32NumpadFallback(onNumpad3, onNumpadDot, onNumpad9) {
   if (process.platform !== 'win32') return;
   if (numpadPollTimer) clearInterval(numpadPollTimer);
   try {
@@ -272,20 +272,25 @@ function startWin32NumpadFallback(onNumpad3, onNumpadDot) {
     const user32 = koffi.load('user32.dll');
     const GetAsyncKeyState = user32.func('int16 __stdcall GetAsyncKeyState(int32 vKey)');
     const VK_NUMPAD3 = 0x63;
+    const VK_NUMPAD9 = 0x69;
     const VK_DECIMAL = 0x6E;
     let prev3 = false;
     let prevDot = false;
+    let prev9 = false;
 
     numpadPollTimer = setInterval(() => {
       if (!mainWindow || mainWindow.isDestroyed()) return;
       const down3 = (GetAsyncKeyState(VK_NUMPAD3) & 0x8000) !== 0;
       const downDot = (GetAsyncKeyState(VK_DECIMAL) & 0x8000) !== 0;
+      const down9 = (GetAsyncKeyState(VK_NUMPAD9) & 0x8000) !== 0;
       if (down3 && !prev3) onNumpad3();
       if (downDot && !prevDot) onNumpadDot();
+      if (down9 && !prev9 && onNumpad9) onNumpad9();
       prev3 = down3;
       prevDot = downDot;
+      prev9 = down9;
     }, 60);
-    console.log('[PhantomCue] Win32 Numpad 3 / Numpad . key hook active.');
+    console.log('[PhantomCue] Win32 Numpad 3 / . / 9 key hook active.');
   } catch (err) {
     console.warn('[PhantomCue] Win32 Numpad fallback unavailable:', err.message);
   }
@@ -294,6 +299,7 @@ function startWin32NumpadFallback(onNumpad3, onNumpadDot) {
 function registerGlobalHotkeys() {
   let lastPassToggleAt = 0;
   let lastClearQuestionAt = 0;
+  let lastScreenSolveAt = 0;
 
   safeRegisterShortcut('Alt+Shift+H', () => {
     if (!mainWindow) return;
@@ -364,20 +370,24 @@ function registerGlobalHotkeys() {
   // Capture whole screen & solve coding/theoretical question (Numpad 9, Alt+Shift+S, Ctrl+Shift+S)
   const triggerScreenSolve = () => {
     if (!mainWindow) return;
+    const now = Date.now();
+    if (now - lastScreenSolveAt < 280) return;
+    lastScreenSolveAt = now;
     mainWindow.webContents.send('solve-screen');
   };
   safeRegisterShortcut('num9', triggerScreenSolve);
   safeRegisterShortcut('Alt+Shift+S', triggerScreenSolve);
   safeRegisterShortcut('CommandOrControl+Shift+S', triggerScreenSolve);
 
-  // Native Win32 fallback so Numpad 3 and Numpad . never stop working after focus changes or long sessions
-  startWin32NumpadFallback(togglePass, triggerClearQuestion);
+  // Native Win32 fallback so Numpad 3, ., and 9 never stop working after focus changes or long sessions
+  startWin32NumpadFallback(togglePass, triggerClearQuestion, triggerScreenSolve);
 
   // Periodically ensure global shortcuts remain registered if Windows/another app drops them
   setInterval(() => {
     if (!mainWindow || mainWindow.isDestroyed()) return;
     if (!globalShortcut.isRegistered('num3')) safeRegisterShortcut('num3', togglePass);
     if (!globalShortcut.isRegistered('numdec')) safeRegisterShortcut('numdec', triggerClearQuestion);
+    if (!globalShortcut.isRegistered('num9')) safeRegisterShortcut('num9', triggerScreenSolve);
   }, 15000);
 }
 
